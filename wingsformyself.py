@@ -17,7 +17,6 @@ class WingsForMyself(commands.Bot):
             case_insensitive=True,
         )
         self.logging = None
-        self.web_app = None
 
     async def get_prefix(self, message):
         if not message.guild:
@@ -61,22 +60,25 @@ class WingsForMyself(commands.Bot):
             except Exception as e:
                 print(f"❌ Failed to load {cog}: {e}")
         
+        # Clear old commands first, then sync fresh
+        self.tree.clear_commands(guild=None)
         await self.tree.sync()
-        print(f"✅ Slash commands synced")
+        print(f"✅ Slash commands synced for {len(self.guilds)} guilds")
 
     async def on_ready(self):
         print(f"🟢 {self.user} is online!")
+        print(f"📊 Servers: {len(self.guilds)}")
         await self.change_presence(
             activity=discord.Activity(
                 type=discord.ActivityType.watching,
                 name=f",,help | {len(self.guilds)} servers"
             )
         )
-        # Start web server after bot is ready
+        # Start web server
         self.loop.create_task(self.start_web_server())
 
     async def start_web_server(self):
-        """Start aiohttp web server on the main event loop."""
+        """Start aiohttp web server on main event loop."""
         async def handle(request):
             return web.Response(text="WingsForMyself is alive!")
 
