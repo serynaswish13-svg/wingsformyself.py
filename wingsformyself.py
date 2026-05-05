@@ -2,7 +2,6 @@ import discord
 from discord.ext import commands
 import asyncio
 import os
-import threading
 from aiohttp import web
 from dotenv import load_dotenv
 
@@ -18,6 +17,7 @@ class WingsForMyself(commands.Bot):
             case_insensitive=True,
         )
         self.logging = None
+        self.web_app = None
 
     async def get_prefix(self, message):
         if not message.guild:
@@ -62,29 +62,32 @@ class WingsForMyself(commands.Bot):
                 print(f"❌ Failed to load {cog}: {e}")
         
         await self.tree.sync()
-        print(f"✅ Slash commands synced for {len(self.guilds)} guilds")
+        print(f"✅ Slash commands synced")
 
     async def on_ready(self):
         print(f"🟢 {self.user} is online!")
-        print(f"📊 Servers: {len(self.guilds)}")
         await self.change_presence(
             activity=discord.Activity(
                 type=discord.ActivityType.watching,
                 name=f",,help | {len(self.guilds)} servers"
             )
         )
+        # Start web server after bot is ready
+        self.loop.create_task(self.start_web_server())
 
-# ==================== WEB SERVER FOR KEEP-ALIVE ====================
-async def handle(request):
-    return web.Response(text="WingsForMyself is alive!")
+    async def start_web_server(self):
+        """Start aiohttp web server on the main event loop."""
+        async def handle(request):
+            return web.Response(text="WingsForMyself is alive!")
 
-def run_web():
-    app = web.Application()
-    app.router.add_get('/', handle)
-    web.run_app(app, host='0.0.0.0', port=10000)
-
-threading.Thread(target=run_web, daemon=True).start()
-# ===================================================================
+        app = web.Application()
+        app.router.add_get('/', handle)
+        
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '0.0.0.0', 10000)
+        await site.start()
+        print("🌐 Web server started on port 10000")
 
 bot = WingsForMyself()
 bot.run(os.getenv("BOT_TOKEN"))
