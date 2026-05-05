@@ -1,0 +1,285 @@
+import aiosqlite
+import os
+import asyncio
+
+DATABASE_PATH = os.getenv("DATABASE_URL", "sqlite:///wingsformyself.db").replace("sqlite:///", "")
+
+class Database:
+    _instance = None
+    _lock = asyncio.Lock()
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._connection = None
+        return cls._instance
+
+    async def get_connection(self):
+        if self._connection is None:
+            self._connection = await aiosqlite.connect(DATABASE_PATH)
+            self._connection.row_factory = aiosqlite.Row
+        return self._connection
+
+    async def setup(self):
+        """Create all tables if they don't exist."""
+        async with self._lock:
+            conn = await self.get_connection()
+            
+            schema = """
+            CREATE TABLE IF NOT EXISTS guild_config (
+                guild_id INTEGER PRIMARY KEY,
+                prefix TEXT DEFAULT ',,',
+                modlog_channel INTEGER,
+                jail_role_id INTEGER,
+                jail_channel_id INTEGER,
+                welcome_channel INTEGER,
+                welcome_message TEXT DEFAULT 'Welcome {user.mention} to {server}!',
+                goodbye_channel INTEGER,
+                goodbye_message TEXT DEFAULT '{user.name} has left {server}.',
+                boost_channel INTEGER,
+                boost_message TEXT DEFAULT '{user.mention} just boosted {server}!',
+                muted_role_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS modlogs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                moderator_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT,
+                duration TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS warnings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                moderator_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS warn_thresholds (
+                guild_id INTEGER NOT NULL,
+                warn_count INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                duration TEXT,
+                PRIMARY KEY (guild_id, warn_count)
+            );
+
+            CREATE TABLE IF NOT EXISTS hardbans (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                reason TEXT,
+                moderator_id INTEGER NOT NULL,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, guild_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS jailed_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                moderator_id INTEGER NOT NULL,
+                reason TEXT,
+                jailed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                release_at DATETIME,
+                jail_role_id INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS fake_permissions (
+                guild_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                target_type TEXT NOT NULL,
+                permission_name TEXT NOT NULL,
+                granted_by INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, target_id, permission_name)
+            );
+
+            CREATE TABLE IF NOT EXISTS sticky_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                interval INTEGER DEFAULT 0,
+                enabled INTEGER DEFAULT 1,
+                last_message_id INTEGER,
+                is_embed INTEGER DEFAULT 0,
+                embed_json TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS autoresponders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER,
+                trigger_text TEXT NOT NULL,
+                response_text TEXT NOT NULL,
+                match_type TEXT DEFAULT 'exact',
+                enabled INTEGER DEFAULT 1,
+                cooldown INTEGER DEFAULT 5,
+                is_embed INTEGER DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS autoreacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER,
+                trigger_text TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                match_type TEXT DEFAULT 'exact',
+                enabled INTEGER DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS forms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                channel_id INTEGER,
+                log_channel_id INTEGER,
+                sticky_id INTEGER,
+                is_open INTEGER DEFAULT 0,
+                created_by INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS form_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                form_id INTEGER NOT NULL,
+                question_text TEXT NOT NULL,
+                question_type TEXT NOT NULL DEFAULT 'short',
+                options TEXT,
+                position INTEGER NOT NULL,
+                required INTEGER DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS form_responses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                form_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                responses_json TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                reviewed_by INTEGER,
+                review_note TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS afk_users (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER,
+                reason TEXT DEFAULT 'AFK',
+                since_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                original_nickname TEXT,
+                PRIMARY KEY (user_id, guild_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                remind_at DATETIME NOT NULL,
+                reminded INTEGER DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS webhook_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                webhook_id INTEGER NOT NULL,
+                webhook_name TEXT,
+                user_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message_content TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS temp_vc_channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                owner_id INTEGER NOT NULL,
+                text_channel_id INTEGER,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                category_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_config (
+                guild_id INTEGER PRIMARY KEY,
+                creator_channel_id INTEGER,
+                category_id INTEGER,
+                default_name TEXT DEFAULT "{user}'s VC",
+                default_limit INTEGER DEFAULT 0,
+                create_text_channel INTEGER DEFAULT 0,
+                inactive_timeout INTEGER DEFAULT 300,
+                locked_role_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_user_settings (
+                channel_id INTEGER PRIMARY KEY,
+                is_locked INTEGER DEFAULT 0,
+                user_limit INTEGER DEFAULT 0,
+                bitrate INTEGER,
+                custom_name TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_whitelist (
+                channel_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                PRIMARY KEY (channel_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_blocked (
+                channel_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                PRIMARY KEY (channel_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS vc_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                join_time DATETIME NOT NULL,
+                leave_time DATETIME,
+                duration INTEGER DEFAULT 0
+            );
+            """
+            
+            await conn.executescript(schema)
+            await conn.commit()
+
+    async def execute(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            await conn.commit()
+            return cursor
+
+    async def fetch(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            return await cursor.fetchone()
+
+    async def fetchall(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            return await cursor.fetchall()
+
+    async def close(self):
+        async with self._lock:
+            if self._connection:
+                await self._connection.close()
+                self._connection = None
+                Database._instance = None
