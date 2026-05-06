@@ -2,6 +2,7 @@ import discord
 from discord.ext import commands
 import asyncio
 import os
+import traceback
 from aiohttp import web
 from dotenv import load_dotenv
 
@@ -11,35 +12,23 @@ class WingsForMyself(commands.Bot):
     def __init__(self):
         intents = discord.Intents.all()
         super().__init__(
-            command_prefix=self.get_prefix,
+            command_prefix=commands.when_mentioned_or(",,"),
             intents=intents,
-            help_command=None,
+            help_command=None,          # No default help
             case_insensitive=True,
         )
         self.logging = None
 
-    async def get_prefix(self, message):
-        if not message.guild:
-            return commands.when_mentioned_or(",,")(self, message)
-        try:
-            from systems.database import Database
-            db = Database()
-            config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id = ?", (message.guild.id,))
-            await db.close()
-            prefix = config[0] if config else ",,"
-        except:
-            prefix = ",,"
-        return commands.when_mentioned_or(prefix)(self, message)
-
     async def setup_hook(self):
-        from systems.logging import LoggingSystem
-        self.logging = LoggingSystem(self)
-        
+        # Database & logging
         from systems.database import Database
+        from systems.logging import LoggingSystem
         db = Database()
         await db.setup()
         await db.close()
-        
+        self.logging = LoggingSystem(self)
+
+        # Load all cogs – errors will be printed clearly
         cogs = [
             "cogs.errors",
             "cogs.events",
@@ -51,45 +40,52 @@ class WingsForMyself(commands.Bot):
             "cogs.webhooks",
             "cogs.voice",
             "cogs.forms",
+            "cogs.settings",
         ]
-        
         for cog in cogs:
             try:
                 await self.load_extension(cog)
-                print(f"✅ Loaded {cog}")
+                print(f"✅ {cog}")
             except Exception as e:
-                print(f"❌ Failed to load {cog}: {e}")
-        
-        # Clear old commands first, then sync fresh
+                print(f"❌ {cog}: {e}")
+                traceback.print_exc()
+
+        # Clear any leftover global commands and sync fresh
         self.tree.clear_commands(guild=None)
         await self.tree.sync()
-        print(f"✅ Slash commands synced for {len(self.guilds)} guilds")
+        print("✅ Slash commands synced")
 
     async def on_ready(self):
-        print(f"🟢 {self.user} is online!")
-        print(f"📊 Servers: {len(self.guilds)}")
-        await self.change_presence(
-            activity=discord.Activity(
-                type=discord.ActivityType.watching,
-                name=f",,help | {len(self.guilds)} servers"
-            )
-        )
-        # Start web server
-        self.loop.create_task(self.start_web_server())
+        print(f"🟢 {self.user} online in {len(self.guilds)} servers")
+        await self.change_presence(activity=discord.Activity(
+            type=discord.ActivityType.watching, name=",,help"
+        ))
+        # Start the web server for Render health checks
+        self.loop.create_task(self.start_web())
 
-    async def start_web_server(self):
-        """Start aiohttp web server on main event loop."""
+    async def start_web(self):
         async def handle(request):
-            return web.Response(text="WingsForMyself is alive!")
-
+            return web.Response(text="Alive")
         app = web.Application()
         app.router.add_get('/', handle)
-        
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, '0.0.0.0', 10000)
         await site.start()
-        print("🌐 Web server started on port 10000")
+        print("🌐 Web server on port 10000")
 
+    # IMPORTANT: Make sure ALL on_message listeners actually process commands
+    async def on_message(self, message):
+        if message.author.bot:
+            return
+        # Allow other cogs' on_message to run, then process commands
+        await self.process_commands(message)
+
+# Create and run
 bot = WingsForMyself()
+
+@bot.event
+async def on_error(event, *args, **kwargs):
+    print(f"Error in {event}:", traceback.format_exc())
+
 bot.run(os.getenv("BOT_TOKEN"))
