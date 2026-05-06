@@ -21,10 +21,8 @@ class Database:
         return self._connection
 
     async def setup(self):
-        """Create all tables if they don't exist."""
         async with self._lock:
             conn = await self.get_connection()
-            
             schema = """
             CREATE TABLE IF NOT EXISTS guild_config (
                 guild_id INTEGER PRIMARY KEY,
@@ -38,7 +36,17 @@ class Database:
                 goodbye_message TEXT DEFAULT '{user.name} has left {server}.',
                 boost_channel INTEGER,
                 boost_message TEXT DEFAULT '{user.mention} just boosted {server}!',
-                muted_role_id INTEGER
+                muted_role_id INTEGER,
+                automod_spam INTEGER DEFAULT 0,
+                automod_caps INTEGER DEFAULT 0,
+                automod_links INTEGER DEFAULT 0,
+                automod_invites INTEGER DEFAULT 0,
+                antinuke_ban INTEGER DEFAULT 0,
+                antinuke_kick INTEGER DEFAULT 0,
+                antinuke_channel_delete INTEGER DEFAULT 0,
+                antinuke_role_delete INTEGER DEFAULT 0,
+                raid_mode INTEGER DEFAULT 0,
+                join_gate INTEGER DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS modlogs (
@@ -142,7 +150,10 @@ class Database:
                 sticky_id INTEGER,
                 is_open INTEGER DEFAULT 0,
                 created_by INTEGER NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                button_label TEXT DEFAULT 'Apply',
+                button_emoji TEXT DEFAULT '📝',
+                button_color TEXT DEFAULT 'green'
             );
 
             CREATE TABLE IF NOT EXISTS form_questions (
@@ -253,8 +264,76 @@ class Database:
                 leave_time DATETIME,
                 duration INTEGER DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS economy (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                wallet INTEGER DEFAULT 100,
+                bank INTEGER DEFAULT 0,
+                last_daily TIMESTAMP,
+                last_work TIMESTAMP,
+                last_rob TIMESTAMP,
+                PRIMARY KEY (user_id, guild_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS shop_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                description TEXT,
+                role_id INTEGER,
+                stock INTEGER DEFAULT -1
+            );
+
+            CREATE TABLE IF NOT EXISTS inventory (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                item_id INTEGER NOT NULL,
+                quantity INTEGER DEFAULT 1,
+                PRIMARY KEY (user_id, guild_id, item_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS command_aliases (
+                guild_id INTEGER NOT NULL,
+                command_name TEXT NOT NULL,
+                alias TEXT NOT NULL,
+                PRIMARY KEY (guild_id, alias)
+            );
+
+            CREATE TABLE IF NOT EXISTS message_edits (
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER PRIMARY KEY,
+                author_id INTEGER NOT NULL,
+                old_content TEXT,
+                new_content TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS embed_presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                json_data TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS security_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER,
+                action TEXT NOT NULL,
+                target_id INTEGER,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS guild_settings (
+                guild_id INTEGER NOT NULL,
+                setting TEXT NOT NULL,
+                channel_id INTEGER,
+                value TEXT,
+                PRIMARY KEY (guild_id, setting, channel_id)
+            );
             """
-            
             await conn.executescript(schema)
             await conn.commit()
 

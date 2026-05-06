@@ -12,6 +12,8 @@ class Colors:
     STICKY = 0xE91E63
     VC = 0x1ABC9C
     WEBHOOK = 0x3498DB
+    ECONOMY = 0xF1C40F
+    SECURITY = 0xE67E22
 
 class Emojis:
     CHECK = "✅"
@@ -28,16 +30,11 @@ class Emojis:
     WEBHOOK = "🔗"
     AFK = "💤"
     REMINDER = "⏰"
-    LOADING = "⏳"
     SUCCESS = "✅"
-    ARROW = "➡️"
-    BULLET = "•"
-    CHANNEL = "#️⃣"
-    ROLE = "🎭"
-    USER = "👤"
-    PING = "🏓"
-    UPTIME = "⏱️"
     INFO = "ℹ️"
+    ECONOMY = "💰"
+    SHOP = "🛒"
+    SECURITY = "🛡️"
 
 class Defaults:
     PREFIX = ",,"

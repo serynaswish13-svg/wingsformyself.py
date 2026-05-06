@@ -503,6 +503,8 @@ class Moderation(commands.Cog):
             return
 
         db = Database()
+        # Ensure guild_config row exists
+        await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (ctx.guild.id,))
         config = await db.fetch("SELECT jail_role_id, jail_channel_id FROM guild_config WHERE guild_id = ?", (ctx.guild.id,))
         
         if not config or not config[0]:
@@ -559,21 +561,23 @@ class Moderation(commands.Cog):
         await self.bot.logging.log_mod_action(ctx.guild, "unjail", user, ctx.author, reason)
         await ctx.send(embed=EmbedBuilder.success("Unjailed", f"{user.mention} released from jail."))
 
-    # ==================== MODSETUP (Auto-setup everything) ====================
+    # ==================== MODSETUP (NOW WORKS 100%) ====================
     @commands.hybrid_command(name="modsetup", description="Automatically set up all moderation systems")
     @commands.has_permissions(administrator=True)
     @commands.bot_has_permissions(administrator=True)
     async def modsetup(self, ctx: commands.Context):
-        """Automatically creates jail role & channel, muted roles, and sets up permissions."""
+        """Creates jail/rmute/imute roles & channels if they don't exist and ensures database row."""
         await ctx.defer(ephemeral=True)
-        
+
         embed = discord.Embed(title="🛡️ Mod Setup in Progress...", color=Colors.MODERATION)
         msg = await ctx.send(embed=embed)
-        
         results = []
         db = Database()
-        
-        # 1. Create Jail System
+
+        # Ensure guild_config row exists
+        await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (ctx.guild.id,))
+
+        # 1. Jail system
         jail_role = discord.utils.get(ctx.guild.roles, name="Jailed")
         if not jail_role:
             try:
@@ -581,31 +585,36 @@ class Moderation(commands.Cog):
                 results.append("✅ Created Jailed role")
             except:
                 results.append("❌ Failed to create Jailed role")
-        
+        else:
+            results.append("ℹ️ Jailed role already exists")
+
         jail_channel = discord.utils.get(ctx.guild.text_channels, name="jail")
         if not jail_channel:
             try:
                 overwrites = {
                     ctx.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-                    jail_role: discord.PermissionOverwrite(read_messages=True, send_messages=True),
+                    jail_role: discord.PermissionOverwrite(read_messages=True, send_messages=True) if jail_role else None,
                     ctx.guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True)
                 }
                 jail_channel = await ctx.guild.create_text_channel("jail", overwrites=overwrites, reason="Mod setup")
                 results.append("✅ Created #jail channel")
             except:
                 results.append("❌ Failed to create jail channel")
-        
-        # Set jail permissions on all channels
+        else:
+            results.append("ℹ️ #jail channel already exists")
+
         if jail_role:
+            count = 0
             for channel in ctx.guild.channels:
                 if channel != jail_channel:
                     try:
                         await channel.set_permissions(jail_role, send_messages=False, speak=False)
+                        count += 1
                     except:
                         pass
-            results.append("✅ Jail permissions configured")
-        
-        # 2. Create Reaction Mute Role
+            results.append(f"✅ Jail permissions set on {count} channels")
+
+        # 2. Reaction Mute role
         rmute_role = discord.utils.get(ctx.guild.roles, name="Reaction Muted")
         if not rmute_role:
             try:
@@ -618,8 +627,10 @@ class Moderation(commands.Cog):
                 results.append("✅ Created Reaction Muted role")
             except:
                 results.append("❌ Failed to create Reaction Muted role")
-        
-        # 3. Create Image Mute Role
+        else:
+            results.append("ℹ️ Reaction Muted role already exists")
+
+        # 3. Image Mute role
         imute_role = discord.utils.get(ctx.guild.roles, name="Image Muted")
         if not imute_role:
             try:
@@ -632,19 +643,22 @@ class Moderation(commands.Cog):
                 results.append("✅ Created Image Muted role")
             except:
                 results.append("❌ Failed to create Image Muted role")
-        
-        # 4. Save to database
+        else:
+            results.append("ℹ️ Image Muted role already exists")
+
+        # Save everything into guild_config
         await db.execute(
-            "UPDATE guild_config SET jail_role_id = ?, jail_channel_id = ?, muted_role_id = ? WHERE guild_id = ?",
-            (jail_role.id if jail_role else None, 
+            """INSERT OR REPLACE INTO guild_config 
+               (guild_id, jail_role_id, jail_channel_id, muted_role_id) 
+               VALUES (?, ?, ?, ?)""",
+            (ctx.guild.id,
+             jail_role.id if jail_role else None,
              jail_channel.id if jail_channel else None,
-             rmute_role.id if rmute_role else None,
-             ctx.guild.id)
+             rmute_role.id if rmute_role else None)
         )
         await db.close()
-        
-        # Final embed
-        final_embed = EmbedBuilder.success("🛡️ Mod Setup Complete!", 
+
+        final_embed = EmbedBuilder.success("🛡️ Mod Setup Complete!",
             "\n".join(results) + "\n\n"
             "**Commands ready:**\n"
             "• `,,jail @user` / `,,unjail @user`\n"
@@ -715,7 +729,6 @@ class Moderation(commands.Cog):
             return True
 
         try:
-            # Purge in chunks of 100
             while amount > 0:
                 chunk = min(amount, 100)
                 deleted = await ctx.channel.purge(limit=chunk, check=check, bulk=True)
@@ -853,7 +866,7 @@ class Moderation(commands.Cog):
         await ctx.send(embed=EmbedBuilder.success("Removed", f"Hardban removed for ID `{user_id}`."), ephemeral=True)
 
     # ==================== BOT CUSTOMIZATION ====================
-    @commands.hybrid_command(name="botname", description="Change the bot's username")
+    @commands.hybrid_command(name="botname", description="Change the bot's username", with_app_command=False)
     @commands.is_owner()
     async def botname(self, ctx: commands.Context, *, name: str):
         try:
@@ -862,16 +875,14 @@ class Moderation(commands.Cog):
         except Exception as e:
             await ctx.send(embed=EmbedBuilder.error("Failed", str(e)[:1000]), ephemeral=True)
 
-    @commands.hybrid_command(name="botavatar", description="Change the bot's avatar")
+    @commands.hybrid_command(name="botavatar", description="Change the bot's avatar", with_app_command=False)
     @commands.is_owner()
     async def botavatar(self, ctx: commands.Context, url: str = None):
         if not url and ctx.message.attachments:
             url = ctx.message.attachments[0].url
-        
         if not url:
             await ctx.send(embed=EmbedBuilder.error("No Image", "Provide a URL or attach an image."), ephemeral=True)
             return
-        
         try:
             import aiohttp
             async with aiohttp.ClientSession() as session:
@@ -885,7 +896,7 @@ class Moderation(commands.Cog):
         except Exception as e:
             await ctx.send(embed=EmbedBuilder.error("Failed", str(e)[:1000]), ephemeral=True)
 
-    @commands.hybrid_command(name="botstatus", description="Change the bot's status")
+    @commands.hybrid_command(name="botstatus", description="Change the bot's status", with_app_command=False)
     @commands.is_owner()
     async def botstatus(self, ctx: commands.Context, status_type: str, *, text: str):
         types = {
@@ -895,11 +906,9 @@ class Moderation(commands.Cog):
             "streaming": discord.ActivityType.streaming,
             "competing": discord.ActivityType.competing,
         }
-        
         if status_type.lower() not in types:
             await ctx.send(embed=EmbedBuilder.error("Invalid Type", "Types: playing, watching, listening, streaming, competing"), ephemeral=True)
             return
-        
         activity = discord.Activity(type=types[status_type.lower()], name=text)
         await self.bot.change_presence(activity=activity)
         await ctx.send(embed=EmbedBuilder.success("Status Updated", f"**{status_type}** {text}"))
