@@ -20,10 +20,6 @@ class WingsForMyself(commands.Bot):
         self.start_time = time.time()
 
     async def setup_hook(self):
-        # Delete old database to fix schema
-        if os.path.exists("wingsformyself.db"):
-            os.remove("wingsformyself.db")
-
         from systems.database import Database
         from systems.logging import LoggingSystem
 
@@ -48,8 +44,8 @@ class WingsForMyself(commands.Bot):
             "cogs.leveling",
             "cogs.roles",
             "cogs.activity",
-            "cogs.reactions"
-            "vanity.py",
+            "cogs.reactions",
+            "cogs.vanity",
         ]
         for cog in cogs:
             try:

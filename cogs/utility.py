@@ -135,7 +135,7 @@ class Utility(commands.Cog):
     async def uptime(self, ctx):
         await ctx.send(f"Uptime: {format_duration(int(time.time()-self.start_time))}")
         
-        @commands.hybrid_command(name="dashboard")
+    @commands.hybrid_command(name="dashboard")
 async def dashboard(self, ctx):
     """Send a link to the bot's web dashboard."""
     await ctx.send("Dashboard: https://wingsformyself-py.onrender.com")

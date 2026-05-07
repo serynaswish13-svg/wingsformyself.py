@@ -418,4 +418,4 @@ class Voice(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Voice(bot))
-    bot.add_view(VCPanelView(bot, 0, 0))
+    
