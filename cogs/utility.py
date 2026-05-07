@@ -134,11 +134,10 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="uptime")
     async def uptime(self, ctx):
         await ctx.send(f"Uptime: {format_duration(int(time.time()-self.start_time))}")
-        
+
     @commands.hybrid_command(name="dashboard")
-async def dashboard(self, ctx):
-    """Send a link to the bot's web dashboard."""
-    await ctx.send("Dashboard: https://wingsformyself-py.onrender.com")
+    async def dashboard(self, ctx):
+        await ctx.send("Dashboard: https://wingsformyself-py.onrender.com")
 
     @commands.hybrid_command(name="userinfo")
     async def userinfo(self, ctx, user: discord.Member = None):
@@ -186,14 +185,11 @@ async def dashboard(self, ctx):
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-
-        # Skip if user just set AFK (within 2 seconds)
         if message.author.id in self.afk_recent:
             if time.time() - self.afk_recent[message.author.id] < 2:
                 return
             else:
                 del self.afk_recent[message.author.id]
-
         db = Database()
         afk = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         if afk:
@@ -201,10 +197,8 @@ async def dashboard(self, ctx):
             await db.close()
             await message.channel.send(f"Welcome back {message.author.mention}, AFK removed.", delete_after=5)
             return
-
         for m in message.mentions:
-            if m.id == message.author.id:
-                continue
+            if m.id == message.author.id: continue
             afk_u = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (m.id, message.guild.id))
             if afk_u:
                 since = datetime.fromisoformat(afk_u[3]) if isinstance(afk_u[3], str) else afk_u[3]

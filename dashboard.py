@@ -148,12 +148,10 @@ def index():
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     for guild in bot.guilds:
-        db = Database()
-        config = loop.run_until_complete(db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (guild.id,)))
-        loop.run_until_complete(db.close())
-        guilds.append({"id": guild.id, "name": guild.name, "member_count": guild.member_count})
+        guilds.append({"id": guild.id, "name": guild.name, "member_count": guild.member_count or 0})
     loop.close()
-    return render_template_string(HTML, status=status, uptime=uptime, guild_count=len(bot.guilds), user_count=sum(g.member_count for g in bot.guilds), guilds=guilds)
+    total_users = sum(g["member_count"] for g in guilds)
+    return render_template_string(HTML, status=status, uptime=uptime, guild_count=len(bot.guilds), user_count=total_users, guilds=guilds)
 
 @app.route('/manage/<int:guild_id>', methods=['GET', 'POST'])
 def manage(guild_id):
@@ -209,10 +207,10 @@ def manage(guild_id):
             message = "Spam toggled."
         elif action == 'spam_threshold':
             loop.run_until_complete(db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id, "spam_threshold", request.form.get('spam_threshold', '5'))))
-            message = "Spam threshold updated."
+            message = "Threshold updated."
         elif action == 'spam_action':
             loop.run_until_complete(db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id, "spam_action", request.form.get('spam_action', 'delete'))))
-            message = "Spam action updated."
+            message = "Action updated."
         elif action == 'caps':
             state = 1 if request.form.get('caps') == 'on' else 0
             loop.run_until_complete(db.execute("UPDATE guild_config SET automod_caps=? WHERE guild_id=?", (state, guild_id)))
@@ -253,7 +251,6 @@ def manage(guild_id):
             if channel: asyncio.run_coroutine_threadsafe(channel.send(embed=embed), bot.loop)
             message = "Embed sent."
 
-    # Fetch all data
     config = loop.run_until_complete(db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (guild_id,)))
     level_config = loop.run_until_complete(db.fetch("SELECT * FROM level_config WHERE guild_id=?", (guild_id,)))
     vc_config = loop.run_until_complete(db.fetch("SELECT * FROM vc_config WHERE guild_id=?", (guild_id,)))
