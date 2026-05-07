@@ -1,4 +1,3 @@
-from utils.checks import has_fake_permission
 from systems.database import Database
 
 AVAILABLE_FAKE_PERMISSIONS = [
@@ -30,36 +29,30 @@ AVAILABLE_FAKE_PERMISSIONS = [
 class PermissionSystem:
     @staticmethod
     async def get_permissions(bot, guild, target_id, target_type="user"):
-        """Get all fake permissions for a target."""
         db = Database()
-        perms = await db.fetchall(
-            "SELECT permission_name FROM fake_permissions WHERE guild_id = ? AND target_id = ? AND target_type = ?",
+        rows = await db.fetchall(
+            "SELECT permission_name FROM fake_permissions WHERE guild_id=? AND target_id=? AND target_type=?",
             (guild.id, target_id, target_type)
         )
-        await db.close()
-        return [row[0] for row in perms]
+        return [r[0] for r in rows]
 
     @staticmethod
     async def add_permission(bot, guild, target_id, target_type, permission_name, granted_by):
-        """Add a fake permission."""
         db = Database()
         await db.execute(
-            "INSERT OR IGNORE INTO fake_permissions (guild_id, target_id, target_type, permission_name, granted_by) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO fake_permissions (guild_id,target_id,target_type,permission_name,granted_by) VALUES (?,?,?,?,?)",
             (guild.id, target_id, target_type, permission_name, granted_by)
         )
-        await db.close()
 
     @staticmethod
     async def remove_permission(bot, guild, target_id, target_type, permission_name):
-        """Remove a fake permission."""
         db = Database()
         await db.execute(
-            "DELETE FROM fake_permissions WHERE guild_id = ? AND target_id = ? AND target_type = ? AND permission_name = ?",
+            "DELETE FROM fake_permissions WHERE guild_id=? AND target_id=? AND target_type=? AND permission_name=?",
             (guild.id, target_id, target_type, permission_name)
         )
-        await db.close()
 
     @staticmethod
     async def check_permission(bot, user, guild, permission_name):
-        """Check if user has a fake permission (directly or via roles)."""
+        from utils.checks import has_fake_permission
         return await has_fake_permission(bot, user, guild, permission_name)
