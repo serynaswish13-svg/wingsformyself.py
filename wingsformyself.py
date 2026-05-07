@@ -22,11 +22,9 @@ class WingsForMyself(commands.Bot):
     async def setup_hook(self):
         from systems.database import Database
         from systems.logging import LoggingSystem
-
         db = Database()
         await db.setup()
         await db.close()
-
         self.logging = LoggingSystem(self)
 
         cogs = [
@@ -41,6 +39,10 @@ class WingsForMyself(commands.Bot):
             "cogs.voice",
             "cogs.forms",
             "cogs.settings",
+            "cogs.leveling",
+            "cogs.roles",
+            "cogs.activity",
+            "cogs.reactions",
         ]
         for cog in cogs:
             try:

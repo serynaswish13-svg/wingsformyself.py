@@ -1,6 +1,4 @@
-import aiosqlite
-import os
-import asyncio
+import aiosqlite, os, asyncio
 
 DATABASE_PATH = os.getenv("DATABASE_URL", "sqlite:///wingsformyself.db").replace("sqlite:///", "")
 
@@ -25,314 +23,61 @@ class Database:
             conn = await self.get_connection()
             schema = """
             CREATE TABLE IF NOT EXISTS guild_config (
-                guild_id INTEGER PRIMARY KEY,
-                prefix TEXT DEFAULT ',,',
-                modlog_channel INTEGER,
-                jail_role_id INTEGER,
-                jail_channel_id INTEGER,
-                welcome_channel INTEGER,
-                welcome_message TEXT DEFAULT 'Welcome {user.mention} to {server}!',
-                goodbye_channel INTEGER,
-                goodbye_message TEXT DEFAULT '{user.name} has left {server}.',
-                boost_channel INTEGER,
-                boost_message TEXT DEFAULT '{user.mention} just boosted {server}!',
-                muted_role_id INTEGER,
-                automod_spam INTEGER DEFAULT 0,
-                automod_caps INTEGER DEFAULT 0,
-                automod_links INTEGER DEFAULT 0,
-                automod_invites INTEGER DEFAULT 0,
-                antinuke_ban INTEGER DEFAULT 0,
-                antinuke_kick INTEGER DEFAULT 0,
-                antinuke_channel_delete INTEGER DEFAULT 0,
-                antinuke_role_delete INTEGER DEFAULT 0,
-                raid_mode INTEGER DEFAULT 0,
-                join_gate INTEGER DEFAULT 0
+                guild_id INTEGER PRIMARY KEY, prefix TEXT DEFAULT ',,',
+                modlog_channel INTEGER, jail_role_id INTEGER, jail_channel_id INTEGER,
+                welcome_channel INTEGER, welcome_message TEXT DEFAULT 'Welcome {user.mention} to {server}!',
+                goodbye_channel INTEGER, goodbye_message TEXT DEFAULT '{user.name} has left {server}.',
+                boost_channel INTEGER, boost_message TEXT DEFAULT '{user.mention} just boosted {server}!',
+                muted_role_id INTEGER, automod_spam INTEGER DEFAULT 0, automod_caps INTEGER DEFAULT 0,
+                automod_links INTEGER DEFAULT 0, automod_invites INTEGER DEFAULT 0,
+                antinuke_ban INTEGER DEFAULT 0, antinuke_kick INTEGER DEFAULT 0,
+                antinuke_channel_delete INTEGER DEFAULT 0, antinuke_role_delete INTEGER DEFAULT 0,
+                raid_mode INTEGER DEFAULT 0, join_gate INTEGER DEFAULT 0
             );
-
-            CREATE TABLE IF NOT EXISTS modlogs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                moderator_id INTEGER NOT NULL,
-                action TEXT NOT NULL,
-                reason TEXT,
-                duration TEXT,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS warnings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                moderator_id INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS warn_thresholds (
-                guild_id INTEGER NOT NULL,
-                warn_count INTEGER NOT NULL,
-                action TEXT NOT NULL,
-                duration TEXT,
-                PRIMARY KEY (guild_id, warn_count)
-            );
-
-            CREATE TABLE IF NOT EXISTS hardbans (
-                user_id INTEGER NOT NULL,
-                guild_id INTEGER NOT NULL,
-                reason TEXT,
-                moderator_id INTEGER NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (user_id, guild_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS jailed_users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                moderator_id INTEGER NOT NULL,
-                reason TEXT,
-                jailed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                release_at DATETIME,
-                jail_role_id INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS fake_permissions (
-                guild_id INTEGER NOT NULL,
-                target_id INTEGER NOT NULL,
-                target_type TEXT NOT NULL,
-                permission_name TEXT NOT NULL,
-                granted_by INTEGER NOT NULL,
-                PRIMARY KEY (guild_id, target_id, permission_name)
-            );
-
-            CREATE TABLE IF NOT EXISTS sticky_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                content TEXT NOT NULL,
-                interval INTEGER DEFAULT 0,
-                enabled INTEGER DEFAULT 1,
-                last_message_id INTEGER,
-                is_embed INTEGER DEFAULT 0,
-                embed_json TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS autoresponders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                channel_id INTEGER,
-                trigger_text TEXT NOT NULL,
-                response_text TEXT NOT NULL,
-                match_type TEXT DEFAULT 'exact',
-                enabled INTEGER DEFAULT 1,
-                cooldown INTEGER DEFAULT 5,
-                is_embed INTEGER DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS autoreacts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                channel_id INTEGER,
-                trigger_text TEXT NOT NULL,
-                emoji TEXT NOT NULL,
-                match_type TEXT DEFAULT 'exact',
-                enabled INTEGER DEFAULT 1
-            );
-
-            CREATE TABLE IF NOT EXISTS forms (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                channel_id INTEGER,
-                log_channel_id INTEGER,
-                sticky_id INTEGER,
-                is_open INTEGER DEFAULT 0,
-                created_by INTEGER NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                button_label TEXT DEFAULT 'Apply',
-                button_emoji TEXT DEFAULT '📝',
-                button_color TEXT DEFAULT 'green'
-            );
-
-            CREATE TABLE IF NOT EXISTS form_questions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                form_id INTEGER NOT NULL,
-                question_text TEXT NOT NULL,
-                question_type TEXT NOT NULL DEFAULT 'short',
-                options TEXT,
-                position INTEGER NOT NULL,
-                required INTEGER DEFAULT 1
-            );
-
-            CREATE TABLE IF NOT EXISTS form_responses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                form_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                responses_json TEXT NOT NULL,
-                status TEXT DEFAULT 'pending',
-                submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                reviewed_by INTEGER,
-                review_note TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS afk_users (
-                user_id INTEGER NOT NULL,
-                guild_id INTEGER,
-                reason TEXT DEFAULT 'AFK',
-                since_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-                original_nickname TEXT,
-                PRIMARY KEY (user_id, guild_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS reminders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                message TEXT NOT NULL,
-                remind_at DATETIME NOT NULL,
-                reminded INTEGER DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS webhook_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                webhook_id INTEGER NOT NULL,
-                webhook_name TEXT,
-                user_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                message_content TEXT,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS temp_vc_channels (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                owner_id INTEGER NOT NULL,
-                text_channel_id INTEGER,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                category_id INTEGER
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_config (
-                guild_id INTEGER PRIMARY KEY,
-                creator_channel_id INTEGER,
-                category_id INTEGER,
-                default_name TEXT DEFAULT "{user}'s VC",
-                default_limit INTEGER DEFAULT 0,
-                create_text_channel INTEGER DEFAULT 0,
-                inactive_timeout INTEGER DEFAULT 300,
-                locked_role_id INTEGER
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_user_settings (
-                channel_id INTEGER PRIMARY KEY,
-                is_locked INTEGER DEFAULT 0,
-                user_limit INTEGER DEFAULT 0,
-                bitrate INTEGER,
-                custom_name TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_whitelist (
-                channel_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                PRIMARY KEY (channel_id, user_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_blocked (
-                channel_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                PRIMARY KEY (channel_id, user_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                action TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS vc_activity (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                channel_id INTEGER NOT NULL,
-                join_time DATETIME NOT NULL,
-                leave_time DATETIME,
-                duration INTEGER DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS economy (
-                user_id INTEGER NOT NULL,
-                guild_id INTEGER NOT NULL,
-                wallet INTEGER DEFAULT 100,
-                bank INTEGER DEFAULT 0,
-                last_daily TIMESTAMP,
-                last_work TIMESTAMP,
-                last_rob TIMESTAMP,
-                PRIMARY KEY (user_id, guild_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS shop_items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                price INTEGER NOT NULL,
-                description TEXT,
-                role_id INTEGER,
-                stock INTEGER DEFAULT -1
-            );
-
-            CREATE TABLE IF NOT EXISTS inventory (
-                user_id INTEGER NOT NULL,
-                guild_id INTEGER NOT NULL,
-                item_id INTEGER NOT NULL,
-                quantity INTEGER DEFAULT 1,
-                PRIMARY KEY (user_id, guild_id, item_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS command_aliases (
-                guild_id INTEGER NOT NULL,
-                command_name TEXT NOT NULL,
-                alias TEXT NOT NULL,
-                PRIMARY KEY (guild_id, alias)
-            );
-
-            CREATE TABLE IF NOT EXISTS message_edits (
-                channel_id INTEGER NOT NULL,
-                message_id INTEGER PRIMARY KEY,
-                author_id INTEGER NOT NULL,
-                old_content TEXT,
-                new_content TEXT,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS embed_presets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                json_data TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS security_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER,
-                action TEXT NOT NULL,
-                target_id INTEGER,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE TABLE IF NOT EXISTS guild_settings (
-                guild_id INTEGER NOT NULL,
-                setting TEXT NOT NULL,
-                channel_id INTEGER,
-                value TEXT,
-                PRIMARY KEY (guild_id, setting, channel_id)
-            );
+            CREATE TABLE IF NOT EXISTS modlogs ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, moderator_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT, duration TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS warnings ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, moderator_id INTEGER NOT NULL, reason TEXT NOT NULL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS warn_thresholds ( guild_id INTEGER NOT NULL, warn_count INTEGER NOT NULL, action TEXT NOT NULL, duration TEXT, PRIMARY KEY (guild_id, warn_count) );
+            CREATE TABLE IF NOT EXISTS hardbans ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, reason TEXT, moderator_id INTEGER NOT NULL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (user_id, guild_id) );
+            CREATE TABLE IF NOT EXISTS jailed_users ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, moderator_id INTEGER NOT NULL, reason TEXT, jailed_at DATETIME DEFAULT CURRENT_TIMESTAMP, release_at DATETIME, jail_role_id INTEGER NOT NULL );
+            CREATE TABLE IF NOT EXISTS fake_permissions ( guild_id INTEGER NOT NULL, target_id INTEGER NOT NULL, target_type TEXT NOT NULL, permission_name TEXT NOT NULL, granted_by INTEGER NOT NULL, PRIMARY KEY (guild_id, target_id, permission_name) );
+            CREATE TABLE IF NOT EXISTS sticky_messages ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, content TEXT NOT NULL, interval INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, last_message_id INTEGER, is_embed INTEGER DEFAULT 0, embed_json TEXT );
+            CREATE TABLE IF NOT EXISTS autoresponders ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER, trigger_text TEXT NOT NULL, response_text TEXT NOT NULL, match_type TEXT DEFAULT 'exact', enabled INTEGER DEFAULT 1, cooldown INTEGER DEFAULT 5, is_embed INTEGER DEFAULT 0 );
+            CREATE TABLE IF NOT EXISTS autoreacts ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER, trigger_text TEXT NOT NULL, emoji TEXT NOT NULL, match_type TEXT DEFAULT 'exact', enabled INTEGER DEFAULT 1 );
+            CREATE TABLE IF NOT EXISTS forms ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, channel_id INTEGER, log_channel_id INTEGER, sticky_id INTEGER, is_open INTEGER DEFAULT 0, created_by INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, button_label TEXT DEFAULT 'Apply', button_emoji TEXT DEFAULT '📝', button_color TEXT DEFAULT 'green' );
+            CREATE TABLE IF NOT EXISTS form_questions ( id INTEGER PRIMARY KEY AUTOINCREMENT, form_id INTEGER NOT NULL, question_text TEXT NOT NULL, question_type TEXT NOT NULL DEFAULT 'short', options TEXT, position INTEGER NOT NULL, required INTEGER DEFAULT 1 );
+            CREATE TABLE IF NOT EXISTS form_responses ( id INTEGER PRIMARY KEY AUTOINCREMENT, form_id INTEGER NOT NULL, user_id INTEGER NOT NULL, responses_json TEXT NOT NULL, status TEXT DEFAULT 'pending', submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_by INTEGER, review_note TEXT );
+            CREATE TABLE IF NOT EXISTS afk_users ( user_id INTEGER NOT NULL, guild_id INTEGER, reason TEXT DEFAULT 'AFK', since_time DATETIME DEFAULT CURRENT_TIMESTAMP, original_nickname TEXT, PRIMARY KEY (user_id, guild_id) );
+            CREATE TABLE IF NOT EXISTS reminders ( id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, message TEXT NOT NULL, remind_at DATETIME NOT NULL, reminded INTEGER DEFAULT 0 );
+            CREATE TABLE IF NOT EXISTS webhook_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, webhook_id INTEGER NOT NULL, webhook_name TEXT, user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, message_content TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS temp_vc_channels ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, text_channel_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, category_id INTEGER );
+            CREATE TABLE IF NOT EXISTS vc_config ( guild_id INTEGER PRIMARY KEY, creator_channel_id INTEGER, category_id INTEGER, default_name TEXT DEFAULT "{user}'s VC", default_limit INTEGER DEFAULT 0, create_text_channel INTEGER DEFAULT 0, inactive_timeout INTEGER DEFAULT 300, locked_role_id INTEGER );
+            CREATE TABLE IF NOT EXISTS vc_user_settings ( channel_id INTEGER PRIMARY KEY, is_locked INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0, bitrate INTEGER, custom_name TEXT );
+            CREATE TABLE IF NOT EXISTS vc_whitelist ( channel_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (channel_id, user_id) );
+            CREATE TABLE IF NOT EXISTS vc_blocked ( channel_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (channel_id, user_id) );
+            CREATE TABLE IF NOT EXISTS vc_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, action TEXT NOT NULL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS vc_activity ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, join_time DATETIME NOT NULL, leave_time DATETIME, duration INTEGER DEFAULT 0 );
+            CREATE TABLE IF NOT EXISTS economy ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, wallet INTEGER DEFAULT 100, bank INTEGER DEFAULT 0, last_daily TIMESTAMP, last_work TIMESTAMP, last_rob TIMESTAMP, PRIMARY KEY (user_id, guild_id) );
+            CREATE TABLE IF NOT EXISTS shop_items ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, description TEXT, role_id INTEGER, stock INTEGER DEFAULT -1 );
+            CREATE TABLE IF NOT EXISTS inventory ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, item_id INTEGER NOT NULL, quantity INTEGER DEFAULT 1, PRIMARY KEY (user_id, guild_id, item_id) );
+            CREATE TABLE IF NOT EXISTS command_aliases ( guild_id INTEGER NOT NULL, command_name TEXT NOT NULL, alias TEXT NOT NULL, PRIMARY KEY (guild_id, alias) );
+            CREATE TABLE IF NOT EXISTS message_edits ( channel_id INTEGER NOT NULL, message_id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL, old_content TEXT, new_content TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS embed_presets ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, json_data TEXT NOT NULL );
+            CREATE TABLE IF NOT EXISTS security_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER, action TEXT NOT NULL, target_id INTEGER, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
+            CREATE TABLE IF NOT EXISTS guild_settings ( guild_id INTEGER NOT NULL, setting TEXT NOT NULL, channel_id INTEGER, value TEXT, PRIMARY KEY (guild_id, setting, channel_id) );
+            -- NEW: Leveling
+            CREATE TABLE IF NOT EXISTS levels ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, xp INTEGER DEFAULT 0, level INTEGER DEFAULT 1, last_xp TIMESTAMP, PRIMARY KEY (user_id, guild_id) );
+            CREATE TABLE IF NOT EXISTS level_config ( guild_id INTEGER PRIMARY KEY, xp_per_message INTEGER DEFAULT 15, xp_cooldown INTEGER DEFAULT 60, level_up_channel INTEGER, level_up_message TEXT DEFAULT '🎉 {user.mention} reached level {level}!' );
+            -- Role persistence
+            CREATE TABLE IF NOT EXISTS role_persistence ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (user_id, guild_id, role_id) );
+            -- Activity roles
+            CREATE TABLE IF NOT EXISTS activity_roles ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, condition_type TEXT NOT NULL, condition_value INTEGER NOT NULL );
+            -- Reaction popularity
+            CREATE TABLE IF NOT EXISTS reaction_tracking ( message_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, author_id INTEGER NOT NULL, reaction_count INTEGER DEFAULT 0, last_updated TIMESTAMP, PRIMARY KEY (message_id) );
+            -- Reaction roles
+            CREATE TABLE IF NOT EXISTS reaction_roles ( message_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, PRIMARY KEY (message_id) );
+            CREATE TABLE IF NOT EXISTS reaction_role_emojis ( message_id INTEGER NOT NULL, emoji TEXT NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (message_id, emoji) );
+            -- Webhook component presets (optional)
+            CREATE TABLE IF NOT EXISTS webhook_presets ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, json_data TEXT NOT NULL );
             """
             await conn.executescript(schema)
             await conn.commit()

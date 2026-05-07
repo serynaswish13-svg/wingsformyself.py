@@ -140,14 +140,16 @@ class Utility(commands.Cog):
                 print(f"Reminder error: {e}")
             await asyncio.sleep(10)
 
-    # ---------- Basic ----------
+    # ---------- Basic Commands ----------
     @commands.hybrid_command(name="ping")
     async def ping(self, ctx):
-        await ctx.send(embed=EmbedBuilder.info("🏓 Pong!", f"**{round(self.bot.latency*1000)}ms**"))
+        latency = round(self.bot.latency * 1000)
+        await ctx.send(embed=EmbedBuilder.info("🏓 Pong!", f"**{latency}ms**"))
 
     @commands.hybrid_command(name="uptime")
     async def uptime(self, ctx):
-        await ctx.send(embed=EmbedBuilder.info("⏱️ Uptime", format_duration(int(time.time() - self.start_time))))
+        uptime_seconds = int(time.time() - self.start_time)
+        await ctx.send(embed=EmbedBuilder.info("⏱️ Uptime", format_duration(uptime_seconds)))
 
     @commands.hybrid_command(name="userinfo")
     async def userinfo(self, ctx, user: discord.Member = None):
@@ -192,8 +194,10 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="afk")
     async def afk(self, ctx, *, reason: str = "AFK"):
         db = Database()
-        await db.execute("INSERT OR REPLACE INTO afk_users (user_id, guild_id, reason, since_time, original_nickname) VALUES (?,?,?,?,?)",
-                         (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name))
+        await db.execute(
+            "INSERT OR REPLACE INTO afk_users (user_id, guild_id, reason, since_time, original_nickname) VALUES (?,?,?,?,?)",
+            (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name)
+        )
         await db.close()
         try:
             if not ctx.author.nick or not ctx.author.nick.startswith("[AFK]"):
@@ -217,31 +221,35 @@ class Utility(commands.Cog):
                     await message.author.edit(nick=afk[4])
             except:
                 pass
-            await message.channel.send(embed=EmbedBuilder.success("Welcome Back!", f"{message.author.mention} AFK removed."), delete_after=5)
+            embed = EmbedBuilder.success("Welcome Back!", f"{message.author.mention} AFK removed.")
+            await message.channel.send(embed=embed, delete_after=5)
             return
+
         # AFK mentions
         if message.mentions:
             for mention in message.mentions:
-                if mention.id == message.author.id: continue
+                if mention.id == message.author.id:
+                    continue
                 afk_user = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (mention.id, message.guild.id))
                 if afk_user:
                     since = datetime.fromisoformat(afk_user[3]) if isinstance(afk_user[3], str) else afk_user[3]
-                    embed = EmbedBuilder.info("💤 AFK", f"{mention.mention} is AFK: {afk_user[2]}\nSince {format_date(since)}")
+                    embed = EmbedBuilder.info("💤 AFK", f"{mention.mention} is AFK: {afk_user[2]}")
+                    embed.set_footer(text=f"Since {format_date(since)}")
                     await message.channel.send(embed=embed)
         await db.close()
-        # Auto-publish (handled by another listener, no conflict)
-        # We won't add another on_message to avoid interference; autopublish uses its own listener below.
 
     # ---------- Remind ----------
     @commands.hybrid_command(name="remind")
     async def remind(self, ctx, time_str: str, *, message: str = "Reminder!"):
         parsed = parse_time(time_str)
         if not parsed:
-            return await ctx.send(embed=EmbedBuilder.error("Invalid Time", "Use: 10m, 2h, 1d"), ephemeral=True)
+            return await ctx.send(embed=EmbedBuilder.error("Invalid Time", "Use format like: 10m, 2h, 1d"), ephemeral=True)
         remind_at = datetime.utcnow() + parsed
         db = Database()
-        await db.execute("INSERT INTO reminders (user_id, channel_id, message, remind_at) VALUES (?,?,?,?)",
-                         (ctx.author.id, ctx.channel.id, message, remind_at.isoformat()))
+        await db.execute(
+            "INSERT INTO reminders (user_id, channel_id, message, remind_at) VALUES (?, ?, ?, ?)",
+            (ctx.author.id, ctx.channel.id, message, remind_at.isoformat())
+        )
         await db.close()
         await ctx.send(embed=EmbedBuilder.success("Reminder Set!", f"I'll remind you {format_date(remind_at)}"))
 
@@ -323,9 +331,11 @@ class Utility(commands.Cog):
 
     @commands.hybrid_command(name="give")
     async def give(self, ctx, user: discord.Member, amount: int):
-        if amount <= 0: return await ctx.send(embed=EmbedBuilder.error("Invalid amount"), ephemeral=True)
+        if amount <= 0:
+            return await ctx.send(embed=EmbedBuilder.error("Invalid amount", "Amount must be positive."), ephemeral=True)
         giver = await self.get_account(ctx.author.id, ctx.guild.id)
-        if giver['wallet'] < amount: return await ctx.send(embed=EmbedBuilder.error("Not enough coins"), ephemeral=True)
+        if giver['wallet'] < amount:
+            return await ctx.send(embed=EmbedBuilder.error("Not enough coins", "Your wallet doesn't have that many coins."), ephemeral=True)
         receiver = await self.get_account(user.id, ctx.guild.id)
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=giver['wallet'] - amount)
         await self.update_balance(user.id, ctx.guild.id, wallet=receiver['wallet'] + amount)
@@ -334,9 +344,11 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="rob")
     @commands.cooldown(1, 7200, commands.BucketType.user)
     async def rob(self, ctx, user: discord.Member):
-        if user == ctx.author: return await ctx.send(embed=EmbedBuilder.error("Don't rob yourself"), ephemeral=True)
+        if user == ctx.author:
+            return await ctx.send(embed=EmbedBuilder.error("Nope", "You can't rob yourself."), ephemeral=True)
         target = await self.get_account(user.id, ctx.guild.id)
-        if target['wallet'] < 50: return await ctx.send(embed=EmbedBuilder.error("Not worth it"), ephemeral=True)
+        if target['wallet'] < 50:
+            return await ctx.send(embed=EmbedBuilder.error("Not worth it", "That user has less than 50 coins."), ephemeral=True)
         success = random.random() < 0.4
         if success:
             stolen = random.randint(10, min(100, target['wallet']))
@@ -355,9 +367,9 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="snipe")
     async def snipe(self, ctx, channel: discord.TextChannel = None):
         target = channel or ctx.channel
-        cache = self.bot.snipe_cache
+        cache = getattr(self.bot, 'snipe_cache', {})
         if target.id not in cache or not cache[target.id]:
-            return await ctx.send(embed=EmbedBuilder.error("Nothing to snipe"), ephemeral=True)
+            return await ctx.send(embed=EmbedBuilder.error("Nothing to snipe", "No recently deleted messages."), ephemeral=True)
         msgs = cache[target.id]
         view = SnipeView(msgs, ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
@@ -365,9 +377,9 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="es")
     async def es(self, ctx, channel: discord.TextChannel = None):
         target = channel or ctx.channel
-        cache = self.bot.esnipe_cache
+        cache = getattr(self.bot, 'esnipe_cache', {})
         if target.id not in cache or not cache[target.id]:
-            return await ctx.send(embed=EmbedBuilder.error("Nothing to edit-snipe"), ephemeral=True)
+            return await ctx.send(embed=EmbedBuilder.error("Nothing to edit-snipe", "No recently edited messages."), ephemeral=True)
         msgs = cache[target.id]
         view = ESnipeView(msgs, ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
@@ -376,12 +388,22 @@ class Utility(commands.Cog):
     @commands.has_permissions(manage_messages=True)
     async def clearsnipe(self, ctx, channel: discord.TextChannel = None):
         target = channel or ctx.channel
-        cache = self.bot.snipe_cache
+        cache = getattr(self.bot, 'snipe_cache', {})
         if target.id in cache:
             del cache[target.id]
             await ctx.send(embed=EmbedBuilder.success("Snipes Cleared", f"Cache cleared for {target.mention}"), ephemeral=True)
         else:
             await ctx.send(embed=EmbedBuilder.info("Already Clear", "No snipes to clear."), ephemeral=True)
+
+    # ---------- Embed Builder ----------
+    @commands.hybrid_command(name="embed")
+    async def embed_builder(self, ctx, *, json_input: str):
+        try:
+            data = json.loads(json_input)
+            embed = discord.Embed.from_dict(data)
+            await ctx.send(embed=embed, content="Preview:")
+        except Exception as e:
+            await ctx.send(embed=EmbedBuilder.error("Invalid JSON", str(e)), ephemeral=True)
 
     # ---------- Auto-publish ----------
     @commands.hybrid_command(name="autopublish")
@@ -400,7 +422,7 @@ class Utility(commands.Cog):
             await ctx.send(embed=EmbedBuilder.success("Auto-publish enabled", f"{target.mention}"))
 
     @commands.Cog.listener()
-    async def on_autopublish_message(self, message):
+    async def on_message_autopublish(self, message):
         if message.guild and message.channel.is_news():
             db = Database()
             row = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='autopublish' AND channel_id=?", (message.guild.id, message.channel.id))
@@ -410,17 +432,7 @@ class Utility(commands.Cog):
                 except:
                     pass
 
-    # ---------- Embed builder ----------
-    @commands.hybrid_command(name="embed")
-    async def embed(self, ctx, *, json_input: str):
-        try:
-            data = json.loads(json_input)
-            embed = discord.Embed.from_dict(data)
-            await ctx.send(embed=embed, content="Preview:")
-        except Exception as e:
-            await ctx.send(embed=EmbedBuilder.error("Invalid JSON", str(e)), ephemeral=True)
-
-    # ---------- Help dropdown ----------
+    # ---------- Help (Dropdown) ----------
     @commands.hybrid_command(name="help")
     async def help(self, ctx):
         categories = {
@@ -445,13 +457,40 @@ class Utility(commands.Cog):
                 ("deposit/withdraw", "Bank management", "`,,deposit all`"),
                 ("give/rob", "Transfer coins", "`,,give @user 100`")
             ]},
-            "📌 Other": {"emoji": "📌", "color": Colors.PRIMARY, "description": "Snipe, embed, etc.", "commands": [
+            "📈 Leveling": {"emoji": "📈", "color": Colors.SUCCESS, "description": "XP & ranking system.", "commands": [
+                ("rank", "Check your rank", "`,,rank`"),
+                ("leaderboard", "Top members", "`,,lb`"),
+                ("levelconfig", "Configure leveling", "`,,levelconfig xp 20`")
+            ]},
+            "👥 Roles": {"emoji": "👥", "color": Colors.PRIMARY, "description": "Role management.", "commands": [
+                ("role create/delete", "Create/delete roles", "`,,role create Member`"),
+                ("role color/rename", "Edit roles", "`,,role color @role ff0000`"),
+                ("role restore", "Auto‑restore on rejoin", "`,,role restore toggle`")
+            ]},
+            "🏆 Activity Roles": {"emoji": "🏆", "color": Colors.WARNING, "description": "Auto‑roles by activity.", "commands": [
+                ("activityrole add", "Add condition", "`,,activityrole add @Active level 10`"),
+                ("activityrole list", "List activity roles", "`,,activityrole list`")
+            ]},
+            "🎯 Reactions": {"emoji": "🎯", "color": Colors.INFO, "description": "Reaction roles & popularity.", "commands": [
+                ("rr", "Set reaction role", "`,,rr <msgID> :emoji: @role`"),
+                ("popularity", "Configure popularity", "`,,popularity threshold 10`")
+            ]},
+            "🔗 Webhooks": {"emoji": "🔗", "color": Colors.WEBHOOK, "description": "Webhook manager (UI).", "commands": [
+                ("webhook", "Open webhook UI", "`,,webhook`"),
+                ("whcreate/whsend", "Quick webhook commands", "`,,whcreate myhook`")
+            ]},
+            "📌 Other": {"emoji": "📌", "color": Colors.PRIMARY, "description": "Snipe, embed, AFK, etc.", "commands": [
                 ("snipe/es", "View deleted/edited messages", "`,,snipe` / `,,es`"),
                 ("embed", "Create embed from JSON", "`,,embed <json>`"),
                 ("autopublish", "Auto‑publish announcements", "`,,autopublish`"),
                 ("afk", "Set AFK status", "`,,afk <reason>`"),
                 ("remind", "Set a reminder", "`,,remind 1h <msg>`"),
                 ("userinfo/serverinfo", "Info commands", "`,,userinfo`")
+            ]},
+            "⚙️ Settings": {"emoji": "⚙️", "color": Colors.PRIMARY, "description": "Server settings.", "commands": [
+                ("settings", "Open settings menu", "`,,settings`"),
+                ("prefix", "Change prefix", "`,,prefix !`"),
+                ("alias", "Command aliases", "`,,alias add ban b`")
             ]}
         }
         view = HelpView(categories, self.bot)

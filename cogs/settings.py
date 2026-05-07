@@ -1,171 +1,126 @@
 import discord
 from discord.ext import commands
+from discord.ui import Select, View
 from systems.database import Database
 from utils.embeds import EmbedBuilder
 from config import Colors
+
+class SettingsSelect(Select):
+    def __init__(self, ctx):
+        self.ctx = ctx
+        options = [
+            discord.SelectOption(label="Change Prefix", emoji="⚙️", description="Set a new command prefix"),
+            discord.SelectOption(label="Aliases", emoji="🔗", description="Manage command aliases"),
+            discord.SelectOption(label="View Settings", emoji="📋", description="Show current settings"),
+        ]
+        super().__init__(placeholder="Choose a setting...", options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user != self.ctx.author:
+            return await interaction.response.send_message("Not your menu!", ephemeral=True)
+        if self.values[0] == "Change Prefix":
+            modal = PrefixModal(self.ctx)
+            await interaction.response.send_modal(modal)
+        elif self.values[0] == "Aliases":
+            await interaction.response.send_message("Use `,,settings alias add/remove/list`", ephemeral=True)
+        else:
+            # view settings via command
+            await self.ctx.invoke(self.ctx.bot.get_command("settings view"))
+
+class PrefixModal(Modal, title="Change Prefix"):
+    new_prefix = TextInput(label="New prefix", required=True, max_length=5)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        db = Database()
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id, prefix) VALUES (?,?)", (interaction.guild.id, self.new_prefix.value))
+        await db.close()
+        await interaction.response.send_message(embed=EmbedBuilder.success("Prefix updated", f"Now `{self.new_prefix.value}`"), ephemeral=True)
 
 class Settings(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_group(name="settings", description="Configure bot settings")
+    @commands.hybrid_command(name="settings")
     @commands.has_permissions(manage_guild=True)
-    async def settings(self, ctx: commands.Context):
-        if ctx.invoked_subcommand is None:
-            embed = EmbedBuilder.info("Settings",
-                "`,,settings prefix <new_prefix>` — Change bot prefix\n"
-                "`,,settings alias add <command> <alias>` — Add command alias\n"
-                "`,,settings alias remove <alias>` — Remove alias\n"
-                "`,,settings alias list` — List all aliases\n"
-                "`,,settings view` — View current settings")
-            await ctx.send(embed=embed, ephemeral=True)
+    async def settings_ui(self, ctx):
+        embed = discord.Embed(title="⚙️ Server Settings", description="Choose a setting to modify:", color=Colors.PRIMARY)
+        view = View(timeout=120)
+        view.add_item(SettingsSelect(ctx))
+        await ctx.send(embed=embed, view=view, ephemeral=True)
 
-    @settings.command(name="prefix", description="Change the bot prefix for this server")
-    async def settings_prefix(self, ctx: commands.Context, new_prefix: str):
+    # Legacy commands still available
+    @commands.hybrid_command(name="prefix")
+    @commands.has_permissions(manage_guild=True)
+    async def prefix(self, ctx, new_prefix: str):
         if len(new_prefix) > 5:
-            await ctx.send(embed=EmbedBuilder.error("Too Long", "Prefix must be 5 characters or less."), ephemeral=True)
-            return
-        
+            return await ctx.send(embed=EmbedBuilder.error("Too long"), ephemeral=True)
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_config (guild_id, prefix) VALUES (?, ?)",
-            (ctx.guild.id, new_prefix)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id, prefix) VALUES (?,?)", (ctx.guild.id, new_prefix))
         await db.close()
-        
-        await ctx.send(embed=EmbedBuilder.success("Prefix Updated", f"Prefix changed to `{new_prefix}`"))
+        await ctx.send(embed=EmbedBuilder.success("Prefix set", f"Now `{new_prefix}`"))
 
-    @settings.group(name="alias", description="Manage command aliases")
-    async def settings_alias(self, ctx: commands.Context):
+    @commands.hybrid_group(name="alias")
+    @commands.has_permissions(manage_guild=True)
+    async def alias(self, ctx):
         if ctx.invoked_subcommand is None:
-            await ctx.send(embed=EmbedBuilder.error("Usage", "`,,settings alias add/remove/list`"), ephemeral=True)
+            await ctx.send(embed=EmbedBuilder.info("Aliases", "`,,alias add <cmd> <alias>`\n`,,alias remove <alias>`\n`,,alias list`"))
 
-    @settings_alias.command(name="add", description="Add a command alias")
-    async def settings_alias_add(self, ctx: commands.Context, command_name: str, alias: str):
-        # Check if command exists
-        if not self.bot.get_command(command_name):
-            await ctx.send(embed=EmbedBuilder.error("Invalid Command", f"`{command_name}` doesn't exist."), ephemeral=True)
-            return
-        
+    @alias.command(name="add")
+    async def alias_add(self, ctx, cmd_name: str, alias: str):
+        if not self.bot.get_command(cmd_name):
+            return await ctx.send(embed=EmbedBuilder.error("Command not found"), ephemeral=True)
         db = Database()
-        # Check if alias already exists
-        existing = await db.fetch(
-            "SELECT * FROM command_aliases WHERE guild_id = ? AND alias = ?",
-            (ctx.guild.id, alias.lower())
-        )
-        if existing:
-            await db.close()
-            await ctx.send(embed=EmbedBuilder.error("Exists", f"Alias `{alias}` already in use."), ephemeral=True)
-            return
-        
-        await db.execute(
-            "INSERT INTO command_aliases (guild_id, command_name, alias) VALUES (?, ?, ?)",
-            (ctx.guild.id, command_name.lower(), alias.lower())
-        )
+        await db.execute("INSERT OR IGNORE INTO command_aliases (guild_id, command_name, alias) VALUES (?,?,?)", (ctx.guild.id, cmd_name, alias.lower()))
         await db.close()
-        
-        await ctx.send(embed=EmbedBuilder.success("Alias Added", f"`{alias}` → `{command_name}`"))
+        await ctx.send(embed=EmbedBuilder.success("Alias added"))
 
-    @settings_alias.command(name="remove", description="Remove a command alias")
-    async def settings_alias_remove(self, ctx: commands.Context, alias: str):
+    @alias.command(name="remove")
+    async def alias_remove(self, ctx, alias: str):
         db = Database()
-        existing = await db.fetch(
-            "SELECT command_name FROM command_aliases WHERE guild_id = ? AND alias = ?",
-            (ctx.guild.id, alias.lower())
-        )
-        if not existing:
-            await db.close()
-            await ctx.send(embed=EmbedBuilder.error("Not Found", f"No alias `{alias}`."), ephemeral=True)
-            return
-        
-        await db.execute(
-            "DELETE FROM command_aliases WHERE guild_id = ? AND alias = ?",
-            (ctx.guild.id, alias.lower())
-        )
+        await db.execute("DELETE FROM command_aliases WHERE guild_id=? AND alias=?", (ctx.guild.id, alias.lower()))
         await db.close()
-        
-        await ctx.send(embed=EmbedBuilder.success("Alias Removed", f"`{alias}` deleted."))
+        await ctx.send(embed=EmbedBuilder.success("Alias removed"))
 
-    @settings_alias.command(name="list", description="List all command aliases")
-    async def settings_alias_list(self, ctx: commands.Context):
+    @alias.command(name="list")
+    async def alias_list(self, ctx):
         db = Database()
-        aliases = await db.fetchall(
-            "SELECT command_name, alias FROM command_aliases WHERE guild_id = ?",
-            (ctx.guild.id,)
-        )
+        rows = await db.fetchall("SELECT command_name, alias FROM command_aliases WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
-        
-        if not aliases:
-            await ctx.send(embed=EmbedBuilder.info("No Aliases", "No command aliases set."), ephemeral=True)
-            return
-        
-        embed = discord.Embed(title="🔗 Command Aliases", color=Colors.PRIMARY)
-        alias_text = ""
-        for cmd, alias in aliases:
-            alias_text += f"`{alias}` → `{cmd}`\n"
-        
-        embed.description = alias_text
+        if not rows:
+            return await ctx.send(embed=EmbedBuilder.info("No aliases"))
+        embed = discord.Embed(title="Command Aliases", color=Colors.PRIMARY)
+        for row in rows:
+            embed.add_field(name=row['alias'], value=f"→ {row['command_name']}", inline=False)
+        await ctx.send(embed=embed)
+
+    @commands.hybrid_command(name="viewsettings")
+    async def viewsettings(self, ctx):
+        db = Database()
+        config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+        await db.close()
+        prefix = config['prefix'] if config else ",,"
+        embed = discord.Embed(title="Current Settings", color=Colors.PRIMARY)
+        embed.add_field(name="Prefix", value=prefix)
         await ctx.send(embed=embed, ephemeral=True)
 
-    @settings.command(name="view", description="View current server settings")
-    async def settings_view(self, ctx: commands.Context):
-        db = Database()
-        config = await db.fetch("SELECT * FROM guild_config WHERE guild_id = ?", (ctx.guild.id,))
-        
-        alias_count = await db.fetch(
-            "SELECT COUNT(*) FROM command_aliases WHERE guild_id = ?",
-            (ctx.guild.id,)
-        )
-        await db.close()
-        
-        prefix = config[1] if config else ",,"
-        modlog = f"<#{config[2]}>" if config and config[2] else "Not set"
-        jail_role = f"<@&{config[3]}>" if config and config[3] else "Not set"
-        welcome = f"<#{config[5]}>" if config and config[5] else "Not set"
-        
-        embed = discord.Embed(title="⚙️ Server Settings", color=Colors.PRIMARY)
-        embed.add_field(name="Prefix", value=prefix, inline=True)
-        embed.add_field(name="Modlog Channel", value=modlog, inline=True)
-        embed.add_field(name="Jail Role", value=jail_role, inline=True)
-        embed.add_field(name="Welcome Channel", value=welcome, inline=True)
-        embed.add_field(name="Aliases", value=str(alias_count[0] if alias_count else 0), inline=True)
-        
-        await ctx.send(embed=embed, ephemeral=True)
-
-    # Listen for aliases
+    # Alias listener
     @commands.Cog.listener()
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-        
-        # Get prefix
         db = Database()
-        config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id = ?", (message.guild.id,))
-        prefix = config[0] if config else ",,"
-        
+        config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (message.guild.id,))
+        prefix = config['prefix'] if config else ",,"
         if not message.content.startswith(prefix):
-            await db.close()
             return
-        
-        # Extract the command name
         content = message.content[len(prefix):].strip()
         if not content:
-            await db.close()
             return
-        
         cmd_name = content.split()[0].lower()
-        
-        # Check if it's an alias
-        alias = await db.fetch(
-            "SELECT command_name FROM command_aliases WHERE guild_id = ? AND alias = ?",
-            (message.guild.id, cmd_name)
-        )
+        alias = await db.fetch("SELECT command_name FROM command_aliases WHERE guild_id=? AND alias=?", (message.guild.id, cmd_name))
         await db.close()
-        
         if alias:
-            # Replace alias with real command
-            real_cmd = alias[0]
-            new_content = f"{prefix}{real_cmd} {content[len(cmd_name):].strip()}"
+            new_content = f"{prefix}{alias['command_name']} {content[len(cmd_name):].strip()}"
             message.content = new_content
             await self.bot.process_commands(message)
 
