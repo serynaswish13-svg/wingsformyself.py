@@ -1,280 +1,166 @@
 import discord
 from discord.ext import commands
 from systems.database import Database
-from utils.embeds import EmbedBuilder
 from config import Colors
 
 class Roles(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    # ========== WELCOME SYSTEM ==========
-    @commands.hybrid_group(name="welcome", aliases=["welc"])
+    # ========== HELPERS ==========
+    async def _send(self, member, config_key, default_msg, guild):
+        db = Database()
+        config = await db.fetch(f"SELECT {config_key}_channel, {config_key}_message FROM guild_config WHERE guild_id=?", (guild.id,))
+        if not config or not config[f'{config_key}_channel']:
+            await db.close()
+            return
+        channel = guild.get_channel(config[f'{config_key}_channel'])
+        if not channel:
+            await db.close()
+            return
+        msg = config[f'{config_key}_message'] or default_msg
+        msg = msg.replace("{user.mention}", member.mention).replace("{user.name}", member.name).replace("{server}", guild.name).replace("{membercount}", str(guild.member_count))
+        sd = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting=?", (guild.id, f'{config_key}_selfdestruct'))
+        delete_after = int(sd['value']) if sd and sd['value'].isdigit() else 0
+        webhook_name = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting=?", (guild.id, f'{config_key}_webhook_name'))
+        webhook_avatar = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting=?", (guild.id, f'{config_key}_webhook_avatar'))
+        await db.close()
+        if webhook_name:
+            webhooks = await channel.webhooks()
+            wh = discord.utils.get(webhooks, name=webhook_name['value'])
+            if not wh:
+                try:
+                    wh = await channel.create_webhook(name=webhook_name['value'])
+                except:
+                    wh = None
+            if wh:
+                try:
+                    await wh.send(content=msg, avatar_url=webhook_avatar['value'] if webhook_avatar else None)
+                except:
+                    pass
+            return
+        try:
+            m = await channel.send(msg)
+            if delete_after:
+                await m.delete(delay=delete_after)
+        except:
+            pass
+
+    # ========== WELCOME ==========
+    @commands.hybrid_group(name="welcome")
     @commands.has_permissions(manage_guild=True)
     async def welcome(self, ctx):
-        """Configure welcome messages."""
         if ctx.invoked_subcommand is None:
-            embed = EmbedBuilder.info(
-                "Welcome Commands",
-                "`,,welcome channel <#channel>` – Set welcome channel\n"
-                "`,,welcome message <text>` – Set welcome message\n"
-                "`,,welcome webhook <name> [avatar_url]` – Enable webhook greeting\n"
-                "`,,welcome disable webhook` – Disable webhook greeting\n"
-                "`,,welcome selfdestruct <seconds>` – Auto‑delete after X seconds (0 = off)\n"
-                "`,,welcome test` – Preview the welcome message\n"
-                "`,,welcome disable` – Turn off welcome messages"
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+            await ctx.send("Usage: `,,welcome channel|message|webhook|selfdestruct|test|disable`", ephemeral=True)
 
     @welcome.command(name="channel")
-    async def welcome_channel(self, ctx, channel: discord.TextChannel):
+    async def w_channel(self, ctx, channel: discord.TextChannel):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_config (guild_id, welcome_channel) VALUES (?, ?)",
-            (ctx.guild.id, channel.id)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_channel) VALUES (?,?)", (ctx.guild.id, channel.id))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Welcome channel set", channel.mention))
+        await ctx.send(f"Welcome channel set to {channel.mention}.", ephemeral=True)
 
     @welcome.command(name="message")
-    async def welcome_message(self, ctx, *, message: str):
+    async def w_message(self, ctx, *, text: str):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_config (guild_id, welcome_message) VALUES (?, ?)",
-            (ctx.guild.id, message)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_message) VALUES (?,?)", (ctx.guild.id, text))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Welcome message set"))
+        await ctx.send("Welcome message set.", ephemeral=True)
 
     @welcome.command(name="webhook")
-    async def welcome_webhook(self, ctx, webhook_name: str = None, avatar_url: str = None):
-        if not webhook_name:
-            return await ctx.invoke(self.welcome_disable_webhook)
+    async def w_webhook(self, ctx, name: str, avatar_url: str = None):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'welcome_webhook_name', 0, ?)",
-            (ctx.guild.id, webhook_name)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'welcome_webhook_name',?)", (ctx.guild.id, name))
         if avatar_url:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'welcome_webhook_avatar', 0, ?)",
-                (ctx.guild.id, avatar_url)
-            )
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'welcome_webhook_avatar',?)", (ctx.guild.id, avatar_url))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Webhook greeting enabled", f"Name: **{webhook_name}**"))
-
-    @welcome.command(name="disable", with_app_command=False)
-    async def welcome_disable(self, ctx):
-        db = Database()
-        await db.execute("UPDATE guild_config SET welcome_channel = NULL WHERE guild_id = ?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Welcome messages disabled"))
+        await ctx.send("Welcome webhook set.", ephemeral=True)
 
     @welcome.command(name="selfdestruct")
-    async def welcome_selfdestruct(self, ctx, seconds: int):
+    async def w_selfdestruct(self, ctx, seconds: int):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'welcome_selfdestruct', 0, ?)",
-            (ctx.guild.id, str(seconds))
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'welcome_selfdestruct',?)", (ctx.guild.id, str(seconds)))
         await db.close()
-        if seconds == 0:
-            await ctx.send(embed=EmbedBuilder.success("Self‑destruct disabled"))
-        else:
-            await ctx.send(embed=EmbedBuilder.success(f"Welcome messages will auto‑delete after {seconds} seconds"))
+        await ctx.send(f"Welcome selfdestruct set to {seconds}s.", ephemeral=True)
 
     @welcome.command(name="test")
-    async def welcome_test(self, ctx):
-        await self.send_welcome(ctx.author, ctx.guild)
+    async def w_test(self, ctx):
+        await self._send(ctx.author, "welcome", "Welcome {user.mention} to {server}!", ctx.guild)
 
-    async def send_welcome(self, member, guild):
+    @welcome.command(name="disable")
+    async def w_disable(self, ctx):
         db = Database()
-        config = await db.fetch("SELECT welcome_channel, welcome_message FROM guild_config WHERE guild_id = ?", (guild.id,))
-        if not config or not config['welcome_channel']:
-            await db.close()
-            return
-        channel = guild.get_channel(config['welcome_channel'])
-        if not channel:
-            await db.close()
-            return
-        message = config['welcome_message'] or "Welcome {user.mention} to {server}!"
-        message = message.replace("{user.mention}", member.mention).replace("{user.name}", member.name).replace("{server}", guild.name).replace("{membercount}", str(guild.member_count))
-
-        # Self‑destruct timer
-        sd = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'welcome_selfdestruct'", (guild.id,))
-        delete_after = int(sd['value']) if sd and sd['value'].isdigit() else 0
-
-        # Webhook greeting
-        webhook_name = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'welcome_webhook_name'", (guild.id,))
-        webhook_avatar = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'welcome_webhook_avatar'", (guild.id,))
+        await db.execute("UPDATE guild_config SET welcome_channel=NULL WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
+        await ctx.send("Welcome messages disabled.", ephemeral=True)
 
-        if webhook_name:
-            webhooks = await channel.webhooks()
-            webhook = discord.utils.get(webhooks, name=webhook_name['value'])
-            if not webhook:
-                try:
-                    webhook = await channel.create_webhook(name=webhook_name['value'], avatar=None, reason="Welcome webhook")
-                except:
-                    webhook = None
-            if webhook:
-                avatar_url = webhook_avatar['value'] if webhook_avatar else None
-                try:
-                    await webhook.send(content=message, avatar_url=avatar_url)
-                    # If self‑destruct > 0, we can't easily delete webhook messages; we'll skip that.
-                except:
-                    pass
-            return
-
-        # Normal bot message
-        try:
-            msg = await channel.send(message)
-            if delete_after > 0:
-                await msg.delete(delay=delete_after)
-        except:
-            pass
-
-    # ========== LEAVE SYSTEM ==========
-    @commands.hybrid_group(name="leave", aliases=["bye"])
+    # ========== LEAVE ==========
+    @commands.hybrid_group(name="leave")
     @commands.has_permissions(manage_guild=True)
     async def leave(self, ctx):
-        """Configure leave messages."""
         if ctx.invoked_subcommand is None:
-            embed = EmbedBuilder.info(
-                "Leave Commands",
-                "`,,leave channel <#channel>` – Set leave channel\n"
-                "`,,leave message <text>` – Set leave message\n"
-                "`,,leave webhook <name> [avatar_url]` – Enable webhook\n"
-                "`,,leave disable webhook` – Disable webhook\n"
-                "`,,leave selfdestruct <seconds>` – Auto‑delete after X seconds\n"
-                "`,,leave test` – Preview leave message\n"
-                "`,,leave disable` – Turn off leave messages"
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+            await ctx.send("Usage: `,,leave channel|message|webhook|selfdestruct|test|disable`", ephemeral=True)
 
     @leave.command(name="channel")
-    async def leave_channel(self, ctx, channel: discord.TextChannel):
+    async def l_channel(self, ctx, channel: discord.TextChannel):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_config (guild_id, goodbye_channel) VALUES (?, ?)",
-            (ctx.guild.id, channel.id)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_channel) VALUES (?,?)", (ctx.guild.id, channel.id))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Leave channel set", channel.mention))
+        await ctx.send(f"Leave channel set to {channel.mention}.", ephemeral=True)
 
     @leave.command(name="message")
-    async def leave_message(self, ctx, *, message: str):
+    async def l_message(self, ctx, *, text: str):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_config (guild_id, goodbye_message) VALUES (?, ?)",
-            (ctx.guild.id, message)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_message) VALUES (?,?)", (ctx.guild.id, text))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Leave message set"))
+        await ctx.send("Leave message set.", ephemeral=True)
 
     @leave.command(name="webhook")
-    async def leave_webhook(self, ctx, webhook_name: str = None, avatar_url: str = None):
-        if not webhook_name:
-            return await ctx.invoke(self.leave_disable_webhook)
+    async def l_webhook(self, ctx, name: str, avatar_url: str = None):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'leave_webhook_name', 0, ?)",
-            (ctx.guild.id, webhook_name)
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'leave_webhook_name',?)", (ctx.guild.id, name))
         if avatar_url:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'leave_webhook_avatar', 0, ?)",
-                (ctx.guild.id, avatar_url)
-            )
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'leave_webhook_avatar',?)", (ctx.guild.id, avatar_url))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Webhook leave enabled"))
-
-    @leave.command(name="disable", with_app_command=False)
-    async def leave_disable(self, ctx):
-        db = Database()
-        await db.execute("UPDATE guild_config SET goodbye_channel = NULL WHERE guild_id = ?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Leave messages disabled"))
+        await ctx.send("Leave webhook set.", ephemeral=True)
 
     @leave.command(name="selfdestruct")
-    async def leave_selfdestruct(self, ctx, seconds: int):
+    async def l_selfdestruct(self, ctx, seconds: int):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, channel_id, value) VALUES (?, 'leave_selfdestruct', 0, ?)",
-            (ctx.guild.id, str(seconds))
-        )
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'leave_selfdestruct',?)", (ctx.guild.id, str(seconds)))
         await db.close()
-        if seconds == 0:
-            await ctx.send(embed=EmbedBuilder.success("Self‑destruct disabled"))
-        else:
-            await ctx.send(embed=EmbedBuilder.success(f"Leave messages will auto‑delete after {seconds} seconds"))
+        await ctx.send(f"Leave selfdestruct set to {seconds}s.", ephemeral=True)
 
     @leave.command(name="test")
-    async def leave_test(self, ctx):
-        await self.send_leave(ctx.author, ctx.guild)
+    async def l_test(self, ctx):
+        await self._send(ctx.author, "goodbye", "{user.name} has left {server}.", ctx.guild)
 
-    async def send_leave(self, member, guild):
+    @leave.command(name="disable")
+    async def l_disable(self, ctx):
         db = Database()
-        config = await db.fetch("SELECT goodbye_channel, goodbye_message FROM guild_config WHERE guild_id = ?", (guild.id,))
-        if not config or not config['goodbye_channel']:
-            await db.close()
-            return
-        channel = guild.get_channel(config['goodbye_channel'])
-        if not channel:
-            await db.close()
-            return
-        message = config['goodbye_message'] or "{user.name} has left {server}."
-        message = message.replace("{user.mention}", member.mention).replace("{user.name}", member.name).replace("{server}", guild.name).replace("{membercount}", str(guild.member_count))
-
-        sd = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'leave_selfdestruct'", (guild.id,))
-        delete_after = int(sd['value']) if sd and sd['value'].isdigit() else 0
-
-        webhook_name = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'leave_webhook_name'", (guild.id,))
-        webhook_avatar = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'leave_webhook_avatar'", (guild.id,))
+        await db.execute("UPDATE guild_config SET goodbye_channel=NULL WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
+        await ctx.send("Leave messages disabled.", ephemeral=True)
 
-        if webhook_name:
-            webhooks = await channel.webhooks()
-            webhook = discord.utils.get(webhooks, name=webhook_name['value'])
-            if not webhook:
-                try:
-                    webhook = await channel.create_webhook(name=webhook_name['value'], avatar=None, reason="Leave webhook")
-                except:
-                    webhook = None
-            if webhook:
-                avatar_url = webhook_avatar['value'] if webhook_avatar else None
-                try:
-                    await webhook.send(content=message, avatar_url=avatar_url)
-                except:
-                    pass
-            return
-
-        try:
-            msg = await channel.send(message)
-            if delete_after > 0:
-                await msg.delete(delay=delete_after)
-        except:
-            pass
-
-    # ========== MEMBER EVENT LISTENERS ==========
+    # ========== LISTENERS ==========
     @commands.Cog.listener()
     async def on_member_join(self, member):
-        await self.send_welcome(member, member.guild)
-        # Auto‑role
+        if not member.bot:
+            await self._send(member, "welcome", "Welcome {user.mention} to {server}!", member.guild)
         db = Database()
-        rows = await db.fetchall("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'autorole'", (member.guild.id,))
-        for row in rows:
-            role_id = int(row['value'])
-            role = member.guild.get_role(role_id)
+        # Auto‑role
+        rows = await db.fetchall("SELECT value FROM guild_settings WHERE guild_id=? AND setting='autorole'", (member.guild.id,))
+        for r in rows:
+            role = member.guild.get_role(int(r['value']))
             if role:
                 try:
                     await member.add_roles(role)
                 except:
                     pass
-        # Role persistence restoration
-        restore = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'role_restore'", (member.guild.id,))
+        # Restore
+        restore = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='role_restore'", (member.guild.id,))
         if restore and restore['value'] == '1':
-            persisted = await db.fetchall("SELECT role_id FROM role_persistence WHERE user_id = ? AND guild_id = ?", (member.id, member.guild.id))
+            persisted = await db.fetchall("SELECT role_id FROM role_persistence WHERE user_id=? AND guild_id=?", (member.id, member.guild.id))
             for p in persisted:
                 role = member.guild.get_role(p['role_id'])
                 if role and not role.managed:
@@ -286,46 +172,40 @@ class Roles(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member):
-        await self.send_leave(member, member.guild)
-        # Role persistence saving
+        if not member.bot:
+            await self._send(member, "goodbye", "{user.name} has left {server}.", member.guild)
         db = Database()
-        restore = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'role_restore'", (member.guild.id,))
+        restore = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='role_restore'", (member.guild.id,))
         if restore and restore['value'] == '1':
-            await db.execute("DELETE FROM role_persistence WHERE user_id = ? AND guild_id = ?", (member.id, member.guild.id))
+            await db.execute("DELETE FROM role_persistence WHERE user_id=? AND guild_id=?", (member.id, member.guild.id))
             for role in member.roles:
                 if role.name != "@everyone" and not role.managed:
-                    await db.execute("INSERT INTO role_persistence (user_id, guild_id, role_id) VALUES (?,?,?)", (member.id, member.guild.id, role.id))
+                    await db.execute("INSERT INTO role_persistence (user_id,guild_id,role_id) VALUES (?,?,?)", (member.id, member.guild.id, role.id))
         await db.close()
 
-    # ========== AUTO‑ROLE COMMAND ==========
+    # ========== AUTOROLE ==========
     @commands.hybrid_command(name="autorole")
     @commands.has_permissions(manage_roles=True)
-    async def autorole_cmd(self, ctx, action: str, role: discord.Role = None):
-        if action.lower() == "add" and role:
+    async def autorole(self, ctx, action: str, role: discord.Role = None):
+        if action == "add" and role:
             db = Database()
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'autorole', ?)", (ctx.guild.id, str(role.id)))
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'autorole',?)", (ctx.guild.id, str(role.id)))
             await db.close()
-            await ctx.send(embed=EmbedBuilder.success("Auto‑role added", role.mention))
-        elif action.lower() == "remove" and role:
+            return await ctx.send(f"Auto‑role added: {role.mention}.", ephemeral=True)
+        if action == "remove" and role:
             db = Database()
-            await db.execute("DELETE FROM guild_settings WHERE guild_id = ? AND setting = 'autorole' AND value = ?", (ctx.guild.id, str(role.id)))
+            await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='autorole' AND value=?", (ctx.guild.id, str(role.id)))
             await db.close()
-            await ctx.send(embed=EmbedBuilder.success("Auto‑role removed"))
-        elif action.lower() == "list":
+            return await ctx.send("Auto‑role removed.", ephemeral=True)
+        if action == "list":
             db = Database()
-            rows = await db.fetchall("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'autorole'", (ctx.guild.id,))
+            rows = await db.fetchall("SELECT value FROM guild_settings WHERE guild_id=? AND setting='autorole'", (ctx.guild.id,))
             await db.close()
             if not rows:
-                return await ctx.send(embed=EmbedBuilder.info("No auto‑roles"))
-            roles = []
-            for r in rows:
-                role_obj = ctx.guild.get_role(int(r['value']))
-                if role_obj:
-                    roles.append(role_obj.mention)
-            embed = discord.Embed(title="Auto‑Roles", description="\n".join(roles), color=Colors.PRIMARY)
-            await ctx.send(embed=embed, ephemeral=True)
-        else:
-            await ctx.send(embed=EmbedBuilder.error("Usage", "`,,autorole add/remove/list`"), ephemeral=True)
+                return await ctx.send("No auto‑roles.", ephemeral=True)
+            roles = [ctx.guild.get_role(int(r['value'])).mention for r in rows if ctx.guild.get_role(int(r['value']))]
+            return await ctx.send("Auto‑roles:\n" + "\n".join(roles), ephemeral=True)
+        await ctx.send("Usage: `,,autorole add|remove|list`", ephemeral=True)
 
     # ========== ROLE MANAGEMENT ==========
     @commands.hybrid_group(name="role")
@@ -333,113 +213,90 @@ class Roles(commands.Cog):
     @commands.bot_has_permissions(manage_roles=True)
     async def role(self, ctx):
         if ctx.invoked_subcommand is None:
-            embed = EmbedBuilder.info(
-                "Role Commands",
-                "`,,role create <name> [hexcolor]`\n"
-                "`,,role delete <role>`\n"
-                "`,,role rename <role> <new_name>`\n"
-                "`,,role color <role> <hex>`\n"
-                "`,,role info <role>`\n"
-                "`,,role give <member> <role>`\n"
-                "`,,role take <member> <role>`\n"
-                "`,,role restore toggle`\n"
-                "`,,role restore save <member>`"
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+            await ctx.send("Usage: `,,role create|delete|rename|color|info|give|take|restore`", ephemeral=True)
 
     @role.command(name="create")
-    async def role_create(self, ctx, name: str, color: str = None):
-        role = await ctx.guild.create_role(name=name, reason=f"Created by {ctx.author}")
+    async def r_create(self, ctx, name: str, color: str = None):
+        role = await ctx.guild.create_role(name=name)
         if color:
             try:
-                if color.startswith('#'): color = color[1:]
-                rgb = int(color, 16)
+                rgb = int(color.lstrip('#'), 16)
                 await role.edit(color=discord.Color(rgb))
             except:
                 pass
-        await ctx.send(embed=EmbedBuilder.success("Role Created", f"{role.mention}"))
+        await ctx.send(f"Role created: {role.mention}.", ephemeral=True)
 
     @role.command(name="delete")
-    async def role_delete(self, ctx, role: discord.Role):
+    async def r_delete(self, ctx, role: discord.Role):
         if role.is_default() or role.managed:
-            return await ctx.send(embed=EmbedBuilder.error("Cannot delete", "Default or managed role."), ephemeral=True)
-        await role.delete(reason=f"Deleted by {ctx.author}")
-        await ctx.send(embed=EmbedBuilder.success("Role Deleted"))
+            return await ctx.send("Cannot delete that role.", ephemeral=True)
+        await role.delete()
+        await ctx.send("Role deleted.", ephemeral=True)
 
     @role.command(name="rename")
-    async def role_rename(self, ctx, role: discord.Role, *, new_name: str):
-        await role.edit(name=new_name)
-        await ctx.send(embed=EmbedBuilder.success("Renamed", f"Now `{new_name}`"))
+    async def r_rename(self, ctx, role: discord.Role, *, name: str):
+        await role.edit(name=name)
+        await ctx.send("Role renamed.", ephemeral=True)
 
     @role.command(name="color")
-    async def role_color(self, ctx, role: discord.Role, hex_color: str):
-        hex_color = hex_color.lstrip('#')
+    async def r_color(self, ctx, role: discord.Role, hex_color: str):
         try:
-            rgb = int(hex_color, 16)
-            await role.edit(color=discord.Color(rgb))
-            await ctx.send(embed=EmbedBuilder.success("Color updated", f"{role.mention}"))
+            await role.edit(color=discord.Color(int(hex_color.lstrip('#'), 16)))
+            await ctx.send("Color updated.", ephemeral=True)
         except:
-            await ctx.send(embed=EmbedBuilder.error("Invalid hex color"), ephemeral=True)
+            await ctx.send("Invalid hex.", ephemeral=True)
 
     @role.command(name="info")
-    async def role_info(self, ctx, role: discord.Role):
-        embed = discord.Embed(title=f"Role: {role.name}", color=role.color)
+    async def r_info(self, ctx, role: discord.Role):
+        embed = discord.Embed(title=role.name, color=role.color)
         embed.add_field(name="ID", value=role.id)
         embed.add_field(name="Color", value=str(role.color))
-        embed.add_field(name="Position", value=str(role.position))
-        embed.add_field(name="Mentionable", value="Yes" if role.mentionable else "No")
-        embed.add_field(name="Members", value=str(len(role.members)))
+        embed.add_field(name="Position", value=role.position)
+        embed.add_field(name="Members", value=len(role.members))
         await ctx.send(embed=embed, ephemeral=True)
 
-    @role.command(name="give", aliases=["assign"])
-    async def role_give(self, ctx, member: discord.Member, role: discord.Role):
+    @role.command(name="give")
+    async def r_give(self, ctx, member: discord.Member, role: discord.Role):
         if role in member.roles:
-            return await ctx.send(embed=EmbedBuilder.error("Already has role"), ephemeral=True)
-        try:
-            await member.add_roles(role, reason=f"Given by {ctx.author}")
-            await ctx.send(embed=EmbedBuilder.success("Role assigned", f"Gave {role.mention} to {member.mention}"))
-        except discord.Forbidden:
-            await ctx.send(embed=EmbedBuilder.error("Missing permissions"), ephemeral=True)
+            return await ctx.send("Already has role.", ephemeral=True)
+        await member.add_roles(role)
+        await ctx.send(f"Gave {role.mention} to {member.mention}.", ephemeral=True)
 
-    @role.command(name="take", aliases=["remove"])
-    async def role_take(self, ctx, member: discord.Member, role: discord.Role):
+    @role.command(name="take")
+    async def r_take(self, ctx, member: discord.Member, role: discord.Role):
         if role not in member.roles:
-            return await ctx.send(embed=EmbedBuilder.error("Doesn't have role"), ephemeral=True)
-        try:
-            await member.remove_roles(role, reason=f"Removed by {ctx.author}")
-            await ctx.send(embed=EmbedBuilder.success("Role removed", f"Removed {role.mention} from {member.mention}"))
-        except discord.Forbidden:
-            await ctx.send(embed=EmbedBuilder.error("Missing permissions"), ephemeral=True)
+            return await ctx.send("Doesn't have role.", ephemeral=True)
+        await member.remove_roles(role)
+        await ctx.send(f"Removed {role.mention} from {member.mention}.", ephemeral=True)
 
-    # ========== ROLE PERSISTENCE ==========
     @role.group(name="restore")
-    async def role_restore(self, ctx):
+    async def r_restore(self, ctx):
         if ctx.invoked_subcommand is None:
-            await ctx.send(embed=EmbedBuilder.info("Restore", "`,,role restore toggle` or `save <member>`"))
+            await ctx.send("Usage: `,,role restore toggle` or `,,role restore save @member`", ephemeral=True)
 
-    @role_restore.command(name="toggle")
+    @r_restore.command(name="toggle")
     @commands.has_permissions(administrator=True)
     async def restore_toggle(self, ctx):
         db = Database()
-        current = await db.fetch("SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'role_restore'", (ctx.guild.id,))
-        if current and current['value'] == '1':
-            await db.execute("DELETE FROM guild_settings WHERE guild_id = ? AND setting = 'role_restore'", (ctx.guild.id,))
-            await ctx.send(embed=EmbedBuilder.success("Role restore disabled"))
+        cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='role_restore'", (ctx.guild.id,))
+        if cur and cur['value'] == '1':
+            await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='role_restore'", (ctx.guild.id,))
+            await ctx.send("Role restore disabled.", ephemeral=True)
         else:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'role_restore', '1')", (ctx.guild.id,))
-            await ctx.send(embed=EmbedBuilder.success("Role restore enabled – roles saved on leave, restored on rejoin"))
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,'role_restore','1')", (ctx.guild.id,))
+            await ctx.send("Role restore enabled.", ephemeral=True)
         await db.close()
 
-    @role_restore.command(name="save")
+    @r_restore.command(name="save")
     @commands.has_permissions(manage_roles=True)
     async def restore_save(self, ctx, member: discord.Member):
         db = Database()
-        await db.execute("DELETE FROM role_persistence WHERE user_id = ? AND guild_id = ?", (member.id, ctx.guild.id))
+        await db.execute("DELETE FROM role_persistence WHERE user_id=? AND guild_id=?", (member.id, ctx.guild.id))
         for role in member.roles:
             if role.name != "@everyone" and not role.managed:
-                await db.execute("INSERT INTO role_persistence (user_id, guild_id, role_id) VALUES (?,?,?)", (member.id, ctx.guild.id, role.id))
+                await db.execute("INSERT INTO role_persistence (user_id,guild_id,role_id) VALUES (?,?,?)", (member.id, ctx.guild.id, role.id))
         await db.close()
-        await ctx.send(embed=EmbedBuilder.success("Roles saved", f"Roles for {member.mention} stored."))
+        await ctx.send(f"Roles saved for {member.mention}.", ephemeral=True)
 
 async def setup(bot):
     await bot.add_cog(Roles(bot))

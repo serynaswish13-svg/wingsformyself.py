@@ -431,4 +431,4 @@ class Database:
             if self._connection:
                 await self._connection.close()
                 self._connection = None
-                Database._instance = None
+                Database._instance = Nonene 
