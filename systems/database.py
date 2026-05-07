@@ -41,6 +41,8 @@ class Database:
                 automod_caps INTEGER DEFAULT 0,
                 automod_links INTEGER DEFAULT 0,
                 automod_invites INTEGER DEFAULT 0,
+                automod_nsfw INTEGER DEFAULT 0,
+                automod_blacklist INTEGER DEFAULT 0,
                 antinuke_ban INTEGER DEFAULT 0,
                 antinuke_kick INTEGER DEFAULT 0,
                 antinuke_channel_delete INTEGER DEFAULT 0,

@@ -20,14 +20,9 @@ class Leveling(commands.Cog):
 
         xp_per = config['xp_per_message']
         cooldown = config['xp_cooldown']
-        level_up_channel_id = config['level_up_channel']
+        level_up_channel = message.guild.get_channel(config['level_up_channel']) if config['level_up_channel'] else message.channel
         level_up_message = config['level_up_message']
         dm_on_level = config['dm_on_level'] if 'dm_on_level' in config else 0
-
-        # Get the level-up channel (fallback to current channel if not set)
-        level_up_channel = message.guild.get_channel(level_up_channel_id) if level_up_channel_id else None
-        if level_up_channel is None:
-            level_up_channel = message.channel
 
         user = await db.fetch("SELECT * FROM levels WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         now = datetime.utcnow()
@@ -46,17 +41,18 @@ class Leveling(commands.Cog):
                 await db.execute("UPDATE levels SET xp=0, level=?, last_xp=? WHERE user_id=? AND guild_id=?", (new_level, now.isoformat(), message.author.id, message.guild.id))
                 await db.close()
                 msg = level_up_message.replace("{user.mention}", message.author.mention).replace("{user.name}", message.author.name).replace("{level}", str(new_level))
-                
-                # Send to channel
                 if level_up_channel:
                     await level_up_channel.send(msg)
-                
-                # DM if enabled
                 if dm_on_level:
                     try:
                         await message.author.send(msg)
                     except:
                         pass
+                # Check activity roles
+                from cogs.activity import Activity
+                act_cog = self.bot.get_cog("Activity")
+                if act_cog:
+                    await act_cog.check_member(message.author, "level", new_level)
                 return
             else:
                 await db.execute("UPDATE levels SET xp=?, last_xp=? WHERE user_id=? AND guild_id=?", (new_xp, now.isoformat(), message.author.id, message.guild.id))
@@ -105,7 +101,11 @@ class Leveling(commands.Cog):
                 "`,,levelconfig message <text>`\n"
                 "`,,levelconfig dm <on/off>`\n"
                 "`,,levelconfig toggle`\n"
-                "`,,levelconfig show`"
+                "`,,levelconfig show`\n"
+                "`,,levelconfig set @user <level> <xp>`\n"
+                "`,,levelconfig reset @user`\n"
+                "`,,levelconfig reward <level> @role`\n"
+                "`,,levelconfig rewards`"
             )
             await ctx.send(embed=embed, ephemeral=True)
 
@@ -175,6 +175,44 @@ class Leveling(commands.Cog):
         embed.add_field(name="Channel", value=channel.mention if channel else "Current")
         embed.add_field(name="DM on Level", value="On" if ('dm_on_level' in config and config['dm_on_level']) else "Off")
         embed.add_field(name="Message", value=config['level_up_message'][:1024])
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @levelconfig.command(name="set")
+    @commands.has_permissions(administrator=True)
+    async def lc_set(self, ctx, user: discord.Member, level: int, xp: int = 0):
+        db = Database()
+        await db.execute("INSERT OR REPLACE INTO levels (user_id, guild_id, xp, level, last_xp) VALUES (?,?,?,?,?)", (user.id, ctx.guild.id, xp, level, datetime.utcnow().isoformat()))
+        await db.close()
+        await ctx.send(f"Set {user.mention} to level {level} with {xp} XP.", ephemeral=True)
+
+    @levelconfig.command(name="reset")
+    @commands.has_permissions(administrator=True)
+    async def lc_reset(self, ctx, user: discord.Member):
+        db = Database()
+        await db.execute("DELETE FROM levels WHERE user_id=? AND guild_id=?", (user.id, ctx.guild.id))
+        await db.close()
+        await ctx.send(f"Reset {user.mention}'s level.", ephemeral=True)
+
+    @levelconfig.command(name="reward")
+    @commands.has_permissions(administrator=True)
+    async def lc_reward(self, ctx, level: int, role: discord.Role):
+        db = Database()
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?,?,?)", (ctx.guild.id, f"level_reward_{level}", str(role.id)))
+        await db.close()
+        await ctx.send(f"Set {role.mention} as reward for level {level}.", ephemeral=True)
+
+    @levelconfig.command(name="rewards")
+    async def lc_rewards(self, ctx):
+        db = Database()
+        rows = await db.fetchall("SELECT setting, value FROM guild_settings WHERE guild_id=? AND setting LIKE 'level_reward_%'", (ctx.guild.id,))
+        await db.close()
+        if not rows:
+            return await ctx.send("No level rewards set.", ephemeral=True)
+        embed = discord.Embed(title="Level Rewards", color=Colors.PRIMARY)
+        for row in rows:
+            level = int(row['setting'].replace("level_reward_", ""))
+            role = ctx.guild.get_role(int(row['value']))
+            embed.add_field(name=f"Level {level}", value=role.mention if role else "Unknown", inline=True)
         await ctx.send(embed=embed, ephemeral=True)
 
 async def setup(bot):

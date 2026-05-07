@@ -48,7 +48,8 @@ class WingsForMyself(commands.Bot):
             "cogs.leveling",
             "cogs.roles",
             "cogs.activity",
-            "cogs.reactions",
+            "cogs.reactions"
+            "vanity.py",
         ]
         for cog in cogs:
             try:
