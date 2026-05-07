@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import asyncio, time, json, random
 from collections import deque
 
+# ------------------ Help UI ------------------
 class HelpSelect(Select):
     def __init__(self, categories, bot):
         self.categories = categories
@@ -29,6 +30,7 @@ class HelpView(View):
         super().__init__(timeout=120)
         self.add_item(HelpSelect(categories, bot))
 
+# ------------------ Snipe UI ------------------
 class SnipeView(View):
     def __init__(self, messages, user):
         super().__init__(timeout=60)
@@ -108,6 +110,8 @@ class Utility(commands.Cog):
         self.bot = bot
         self.reminder_task = bot.loop.create_task(self.check_reminders())
         self.start_time = time.time()
+        # AFK recent-sets to avoid instant welcome back
+        self.afk_recent = {}  # user_id -> timestamp
 
     async def cog_unload(self):
         self.reminder_task.cancel()
@@ -140,7 +144,7 @@ class Utility(commands.Cog):
                 print(f"Reminder error: {e}")
             await asyncio.sleep(10)
 
-    # ---------- Basic Commands ----------
+    # ---------- Basic ----------
     @commands.hybrid_command(name="ping")
     async def ping(self, ctx):
         latency = round(self.bot.latency * 1000)
@@ -190,27 +194,43 @@ class Utility(commands.Cog):
         invite_url = discord.utils.oauth_url(self.bot.user.id, permissions=discord.Permissions(administrator=True))
         await ctx.send(embed=EmbedBuilder.info("🔗 Invite", f"[Click here]({invite_url})"))
 
-    # ---------- AFK ----------
+    # ---------- AFK (fixed) ----------
     @commands.hybrid_command(name="afk")
     async def afk(self, ctx, *, reason: str = "AFK"):
         db = Database()
+        now = datetime.utcnow()
         await db.execute(
             "INSERT OR REPLACE INTO afk_users (user_id, guild_id, reason, since_time, original_nickname) VALUES (?,?,?,?,?)",
-            (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name)
+            (ctx.author.id, ctx.guild.id, reason, now.isoformat(), ctx.author.nick or ctx.author.name)
         )
         await db.close()
+        # Prevent triggering the on_message auto-remove for this command's own message
+        self.afk_recent[ctx.author.id] = time.time()
         try:
             if not ctx.author.nick or not ctx.author.nick.startswith("[AFK]"):
                 await ctx.author.edit(nick=f"[AFK] {ctx.author.display_name}"[:32])
         except:
             pass
-        await ctx.send(embed=EmbedBuilder.success("AFK Set", f"{ctx.author.mention} is now AFK: {reason}"))
+        embed = discord.Embed(
+            description=f"{ctx.author.mention} is now AFK: **{reason}**",
+            color=Colors.SUCCESS
+        )
+        embed.set_footer(text="I'll let people know when they mention you.")
+        await ctx.send(embed=embed)
 
     @commands.Cog.listener()
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-        # AFK return
+        # AFK return check (with recent filter)
+        now = time.time()
+        if message.author.id in self.afk_recent:
+            # If set less than 2 seconds ago, ignore
+            if now - self.afk_recent[message.author.id] < 2.0:
+                return
+            else:
+                del self.afk_recent[message.author.id]
+
         db = Database()
         afk = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         if afk:
@@ -221,7 +241,10 @@ class Utility(commands.Cog):
                     await message.author.edit(nick=afk[4])
             except:
                 pass
-            embed = EmbedBuilder.success("Welcome Back!", f"{message.author.mention} AFK removed.")
+            embed = discord.Embed(
+                description=f"👋 Welcome back, {message.author.mention}! Your AFK has been removed.",
+                color=Colors.SUCCESS
+            )
             await message.channel.send(embed=embed, delete_after=5)
             return
 
@@ -233,8 +256,11 @@ class Utility(commands.Cog):
                 afk_user = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (mention.id, message.guild.id))
                 if afk_user:
                     since = datetime.fromisoformat(afk_user[3]) if isinstance(afk_user[3], str) else afk_user[3]
-                    embed = EmbedBuilder.info("💤 AFK", f"{mention.mention} is AFK: {afk_user[2]}")
-                    embed.set_footer(text=f"Since {format_date(since)}")
+                    embed = discord.Embed(
+                        description=f"💤 {mention.mention} is AFK: **{afk_user[2]}**",
+                        color=Colors.INFO
+                    )
+                    embed.set_footer(text=f"AFK since {format_date(since)}")
                     await message.channel.send(embed=embed)
         await db.close()
 
@@ -253,7 +279,7 @@ class Utility(commands.Cog):
         await db.close()
         await ctx.send(embed=EmbedBuilder.success("Reminder Set!", f"I'll remind you {format_date(remind_at)}"))
 
-    # ---------- Economy ----------
+    # ---------- Economy (unchanged) ----------
     async def get_account(self, user_id, guild_id):
         db = Database()
         acc = await db.fetch("SELECT * FROM economy WHERE user_id=? AND guild_id=?", (user_id, guild_id))
@@ -422,7 +448,7 @@ class Utility(commands.Cog):
             await ctx.send(embed=EmbedBuilder.success("Auto-publish enabled", f"{target.mention}"))
 
     @commands.Cog.listener()
-    async def on_message_autopublish(self, message):
+    async def on_autopublish_message(self, message):
         if message.guild and message.channel.is_news():
             db = Database()
             row = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='autopublish' AND channel_id=?", (message.guild.id, message.channel.id))
