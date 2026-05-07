@@ -1,9 +1,9 @@
 import discord
 from discord.ext import commands
 import asyncio, os, traceback, time, threading
-from dotenv import dotenv_values
+from dotenv import load_dotenv
 
-config = dotenv_values(".env")
+load_dotenv()
 
 class WingsForMyself(commands.Bot):
     def __init__(self):
@@ -20,6 +20,10 @@ class WingsForMyself(commands.Bot):
         self.start_time = time.time()
 
     async def setup_hook(self):
+        # Delete old database to fix schema
+        if os.path.exists("wingsformyself.db"):
+            os.remove("wingsformyself.db")
+
         from systems.database import Database
         from systems.logging import LoggingSystem
 
@@ -58,7 +62,6 @@ class WingsForMyself(commands.Bot):
         await self.tree.sync()
         print("✅ Slash commands synced")
 
-        # Start dashboard
         from dashboard import run_dashboard
         threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
         print("🌐 Dashboard on port 10000")
@@ -75,4 +78,4 @@ class WingsForMyself(commands.Bot):
         await self.process_commands(message)
 
 bot = WingsForMyself()
-bot.run(config["BOT_TOKEN"])
+bot.run(os.getenv("BOT_TOKEN"))

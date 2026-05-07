@@ -334,7 +334,6 @@ class Database:
                 PRIMARY KEY (guild_id, setting)
             );
 
-            -- Leveling
             CREATE TABLE IF NOT EXISTS levels (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -349,12 +348,11 @@ class Database:
                 xp_per_message INTEGER DEFAULT 15,
                 xp_cooldown INTEGER DEFAULT 60,
                 level_up_channel INTEGER,
-                level_up_message TEXT DEFAULT '🎉 {user.mention} reached level {level}!',
-                enabled INTEGER DEFAULT 1
+                level_up_message TEXT DEFAULT '{user.mention} reached level {level}!',
+                enabled INTEGER DEFAULT 1,
                 dm_on_level INTEGER DEFAULT 0
             );
 
-            -- Role persistence
             CREATE TABLE IF NOT EXISTS role_persistence (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -362,7 +360,6 @@ class Database:
                 PRIMARY KEY (user_id, guild_id, role_id)
             );
 
-            -- Activity roles
             CREATE TABLE IF NOT EXISTS activity_roles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -371,7 +368,6 @@ class Database:
                 condition_value INTEGER NOT NULL
             );
 
-            -- Reaction popularity
             CREATE TABLE IF NOT EXISTS reaction_tracking (
                 message_id INTEGER NOT NULL,
                 channel_id INTEGER NOT NULL,
@@ -382,7 +378,6 @@ class Database:
                 PRIMARY KEY (message_id)
             );
 
-            -- Reaction roles
             CREATE TABLE IF NOT EXISTS reaction_roles (
                 message_id INTEGER NOT NULL,
                 channel_id INTEGER NOT NULL,
@@ -397,7 +392,6 @@ class Database:
                 PRIMARY KEY (message_id, emoji)
             );
 
-            -- Webhook presets
             CREATE TABLE IF NOT EXISTS webhook_presets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
