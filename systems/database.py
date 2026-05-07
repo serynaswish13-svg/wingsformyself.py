@@ -63,8 +63,14 @@ class Database:
             CREATE TABLE IF NOT EXISTS message_edits ( channel_id INTEGER NOT NULL, message_id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL, old_content TEXT, new_content TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
             CREATE TABLE IF NOT EXISTS embed_presets ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, json_data TEXT NOT NULL );
             CREATE TABLE IF NOT EXISTS security_logs ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER, action TEXT NOT NULL, target_id INTEGER, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP );
-            CREATE TABLE IF NOT EXISTS guild_settings ( guild_id INTEGER NOT NULL, setting TEXT NOT NULL, channel_id INTEGER, value TEXT, PRIMARY KEY (guild_id, setting, channel_id) );
-            -- NEW: Leveling
+            CREATE TABLE IF NOT EXISTS guild_settings (
+                guild_id INTEGER NOT NULL,
+                setting TEXT NOT NULL,
+                channel_id INTEGER DEFAULT 0,
+                value TEXT,
+                PRIMARY KEY (guild_id, setting)
+            );
+            -- Leveling
             CREATE TABLE IF NOT EXISTS levels ( user_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, xp INTEGER DEFAULT 0, level INTEGER DEFAULT 1, last_xp TIMESTAMP, PRIMARY KEY (user_id, guild_id) );
             CREATE TABLE IF NOT EXISTS level_config ( guild_id INTEGER PRIMARY KEY, xp_per_message INTEGER DEFAULT 15, xp_cooldown INTEGER DEFAULT 60, level_up_channel INTEGER, level_up_message TEXT DEFAULT '🎉 {user.mention} reached level {level}!' );
             -- Role persistence
@@ -76,8 +82,6 @@ class Database:
             -- Reaction roles
             CREATE TABLE IF NOT EXISTS reaction_roles ( message_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, PRIMARY KEY (message_id) );
             CREATE TABLE IF NOT EXISTS reaction_role_emojis ( message_id INTEGER NOT NULL, emoji TEXT NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (message_id, emoji) );
-            -- Webhook component presets (optional)
-            CREATE TABLE IF NOT EXISTS webhook_presets ( id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL, json_data TEXT NOT NULL );
             """
             await conn.executescript(schema)
             await conn.commit()

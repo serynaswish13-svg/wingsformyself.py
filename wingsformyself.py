@@ -22,9 +22,11 @@ class WingsForMyself(commands.Bot):
     async def setup_hook(self):
         from systems.database import Database
         from systems.logging import LoggingSystem
+
         db = Database()
         await db.setup()
         await db.close()
+
         self.logging = LoggingSystem(self)
 
         cogs = [
