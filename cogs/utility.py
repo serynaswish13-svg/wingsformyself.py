@@ -103,7 +103,6 @@ class Utility(commands.Cog):
         self.bot = bot
         self.reminder_task = bot.loop.create_task(self.check_reminders())
         self.start_time = time.time()
-        self.afk_ignore = set()
         self.afk_recent = {}
 
     async def cog_unload(self):
@@ -170,20 +169,26 @@ class Utility(commands.Cog):
     @commands.hybrid_command(name="afk")
     async def afk(self, ctx, *, reason: str = "AFK"):
         db = Database()
-        await db.execute("INSERT OR REPLACE INTO afk_users (user_id,guild_id,reason,since_time,original_nickname) VALUES (?,?,?,?,?)",
-                         (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name))
+        await db.execute(
+            "INSERT OR REPLACE INTO afk_users (user_id,guild_id,reason,since_time,original_nickname) VALUES (?,?,?,?,?)",
+            (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name)
+        )
         await db.close()
-        if ctx.message: self.afk_ignore.add(ctx.message.id)
         self.afk_recent[ctx.author.id] = time.time()
         await ctx.send(f"{ctx.author.mention} is now AFK: {reason}")
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot or not message.guild: return
-        if message.id in self.afk_ignore:
-            self.afk_ignore.discard(message.id)
+        if message.author.bot or not message.guild:
             return
-        if self.afk_recent.get(message.author.id, 0) > time.time() - 2: return
+
+        # Skip if user just set AFK (within 2 seconds)
+        if message.author.id in self.afk_recent:
+            if time.time() - self.afk_recent[message.author.id] < 2:
+                return
+            else:
+                del self.afk_recent[message.author.id]
+
         db = Database()
         afk = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         if afk:
@@ -191,8 +196,10 @@ class Utility(commands.Cog):
             await db.close()
             await message.channel.send(f"Welcome back {message.author.mention}, AFK removed.", delete_after=5)
             return
+
         for m in message.mentions:
-            if m.id == message.author.id: continue
+            if m.id == message.author.id:
+                continue
             afk_u = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (m.id, message.guild.id))
             if afk_u:
                 since = datetime.fromisoformat(afk_u[3]) if isinstance(afk_u[3], str) else afk_u[3]

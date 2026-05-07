@@ -1,8 +1,6 @@
 import discord
 from discord.ext import commands
-from utils.embeds import EmbedBuilder
 from systems.database import Database
-from datetime import datetime
 import traceback
 
 class ErrorHandler(commands.Cog):
@@ -11,56 +9,45 @@ class ErrorHandler(commands.Cog):
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx, error):
-        if hasattr(ctx, 'error_handled'):
+        # Only respond to prefix CommandNotFound
+        if isinstance(error, commands.CommandNotFound):
+            # Check if it might be an alias that wasn't caught
+            # (aliases are handled by settings.py on_message, so if we get here it's truly unknown)
+            prefix = ",,"
+            if ctx.guild:
+                db = Database()
+                config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+                prefix = config['prefix'] if config else ",,"
+                await db.close()
+            await ctx.send(f"Command not found. Use `{prefix}help`.", delete_after=5)
             return
-        prefix = ",,"
-        if ctx.guild:
-            db = Database()
-            config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-            if config and config[0]:
-                prefix = config[0]
-        embed = None
+
         if isinstance(error, commands.MissingPermissions):
-            perms = ', '.join(error.missing_permissions)
-            embed = EmbedBuilder.error("Missing Permissions", f"You need `{perms}`.")
-        elif isinstance(error, commands.BotMissingPermissions):
-            perms = ', '.join(error.missing_permissions)
-            embed = EmbedBuilder.error("Bot Missing Permissions", f"I need `{perms}`.")
-        elif isinstance(error, commands.CommandOnCooldown):
-            embed = EmbedBuilder.warning("Cooldown", f"Retry in {error.retry_after:.1f}s.")
-        elif isinstance(error, commands.MissingRequiredArgument):
-            embed = EmbedBuilder.error("Missing Argument", str(error.param.name))
-        elif isinstance(error, commands.BadArgument):
-            embed = EmbedBuilder.error("Invalid Argument", str(error))
-        elif isinstance(error, commands.CommandNotFound):
-            embed = EmbedBuilder.warning("Not Found", f"Use `{prefix}help` or `/help`.")
-        elif isinstance(error, commands.CheckFailure):
-            embed = EmbedBuilder.error("Permission Denied", "You can't run this command.")
-        else:
-            embed = EmbedBuilder.error("Error", "Something went wrong.")
-            print(f"[ERROR] {ctx.command}: {''.join(traceback.format_exception_only(type(error), error))}")
-        if embed:
-            await ctx.send(embed=embed, delete_after=8)
-        ctx.error_handled = True
+            return await ctx.send(f"You need `{', '.join(error.missing_permissions)}` permission.", delete_after=5)
+        
+        if isinstance(error, commands.BotMissingPermissions):
+            return await ctx.send(f"I need `{', '.join(error.missing_permissions)}` permission.", delete_after=5)
+        
+        if isinstance(error, commands.CommandOnCooldown):
+            return await ctx.send(f"Slow down. Try again in {error.retry_after:.1f}s.", delete_after=5)
+        
+        if isinstance(error, commands.MissingRequiredArgument):
+            return await ctx.send(f"Missing: `{error.param.name}`.", delete_after=5)
+        
+        if isinstance(error, commands.BadArgument):
+            return await ctx.send("Invalid argument.", delete_after=5)
+        
+        if isinstance(error, commands.CheckFailure):
+            return await ctx.send("You can't do that.", delete_after=5)
+
+        print(f"[ERROR] {ctx.command}: {traceback.format_exc()}")
 
     @commands.Cog.listener()
     async def on_app_command_error(self, interaction, error):
-        embed = None
-        if isinstance(error, commands.MissingPermissions):
-            perms = ', '.join(error.missing_permissions)
-            embed = EmbedBuilder.error("Missing Permissions", f"You need `{perms}`.")
-        elif isinstance(error, commands.BotMissingPermissions):
-            perms = ', '.join(error.missing_permissions)
-            embed = EmbedBuilder.error("Bot Missing Permissions", f"I need `{perms}`.")
-        elif isinstance(error, commands.CommandOnCooldown):
-            embed = EmbedBuilder.warning("Cooldown", f"Retry in {error.retry_after:.1f}s.")
-        else:
-            embed = EmbedBuilder.error("Error", str(error)[:1000])
+        if isinstance(error, commands.CommandNotFound):
+            return  # Stay silent for slash
         try:
-            if not interaction.response.is_done():
-                await interaction.response.send_message(embed=embed, ephemeral=True)
-            else:
-                await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.response.send_message(f"Error: {error}", ephemeral=True)
         except:
             pass
 
