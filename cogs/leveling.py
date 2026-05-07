@@ -20,8 +20,14 @@ class Leveling(commands.Cog):
 
         xp_per = config['xp_per_message']
         cooldown = config['xp_cooldown']
-        level_up_channel = message.guild.get_channel(config['level_up_channel']) if config['level_up_channel'] else message.channel
+        level_up_channel_id = config['level_up_channel']
         level_up_message = config['level_up_message']
+        dm_on_level = config['dm_on_level'] if 'dm_on_level' in config else 0
+
+        # Get the level-up channel (fallback to current channel if not set)
+        level_up_channel = message.guild.get_channel(level_up_channel_id) if level_up_channel_id else None
+        if level_up_channel is None:
+            level_up_channel = message.channel
 
         user = await db.fetch("SELECT * FROM levels WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         now = datetime.utcnow()
@@ -39,9 +45,18 @@ class Leveling(commands.Cog):
                 new_level = user['level'] + 1
                 await db.execute("UPDATE levels SET xp=0, level=?, last_xp=? WHERE user_id=? AND guild_id=?", (new_level, now.isoformat(), message.author.id, message.guild.id))
                 await db.close()
+                msg = level_up_message.replace("{user.mention}", message.author.mention).replace("{user.name}", message.author.name).replace("{level}", str(new_level))
+                
+                # Send to channel
                 if level_up_channel:
-                    msg = level_up_message.replace("{user.mention}", message.author.mention).replace("{level}", str(new_level))
                     await level_up_channel.send(msg)
+                
+                # DM if enabled
+                if dm_on_level:
+                    try:
+                        await message.author.send(msg)
+                    except:
+                        pass
                 return
             else:
                 await db.execute("UPDATE levels SET xp=?, last_xp=? WHERE user_id=? AND guild_id=?", (new_xp, now.isoformat(), message.author.id, message.guild.id))
@@ -88,6 +103,7 @@ class Leveling(commands.Cog):
                 "`,,levelconfig cooldown <seconds>`\n"
                 "`,,levelconfig channel <#channel>`\n"
                 "`,,levelconfig message <text>`\n"
+                "`,,levelconfig dm <on/off>`\n"
                 "`,,levelconfig toggle`\n"
                 "`,,levelconfig show`"
             )
@@ -121,6 +137,15 @@ class Leveling(commands.Cog):
         await db.close()
         await ctx.send("Level-up message set.", ephemeral=True)
 
+    @levelconfig.command(name="dm")
+    async def lc_dm(self, ctx, setting: str):
+        if setting.lower() not in ("on", "off"):
+            return await ctx.send("Use `on` or `off`.", ephemeral=True)
+        db = Database()
+        await db.execute("INSERT OR REPLACE INTO level_config (guild_id, dm_on_level) VALUES (?,?)", (ctx.guild.id, 1 if setting.lower() == "on" else 0))
+        await db.close()
+        await ctx.send(f"Level-up DMs turned {setting.lower()}.", ephemeral=True)
+
     @levelconfig.command(name="toggle")
     async def lc_toggle(self, ctx):
         db = Database()
@@ -148,6 +173,7 @@ class Leveling(commands.Cog):
         embed.add_field(name="Cooldown", value=f"{config['xp_cooldown']}s")
         channel = ctx.guild.get_channel(config['level_up_channel']) if config['level_up_channel'] else None
         embed.add_field(name="Channel", value=channel.mention if channel else "Current")
+        embed.add_field(name="DM on Level", value="On" if ('dm_on_level' in config and config['dm_on_level']) else "Off")
         embed.add_field(name="Message", value=config['level_up_message'][:1024])
         await ctx.send(embed=embed, ephemeral=True)
 

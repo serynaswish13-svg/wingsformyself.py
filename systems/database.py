@@ -351,6 +351,7 @@ class Database:
                 level_up_channel INTEGER,
                 level_up_message TEXT DEFAULT '🎉 {user.mention} reached level {level}!',
                 enabled INTEGER DEFAULT 1
+                dm_on_level INTEGER DEFAULT 0
             );
 
             -- Role persistence
