@@ -110,8 +110,7 @@ class Utility(commands.Cog):
         self.bot = bot
         self.reminder_task = bot.loop.create_task(self.check_reminders())
         self.start_time = time.time()
-        # AFK recent-sets to avoid instant welcome back
-        self.afk_recent = {}  # user_id -> timestamp
+        self.afk_ignore_messages = set()   # Fix: ignore the exact message that triggered AFK
 
     async def cog_unload(self):
         self.reminder_task.cancel()
@@ -194,7 +193,7 @@ class Utility(commands.Cog):
         invite_url = discord.utils.oauth_url(self.bot.user.id, permissions=discord.Permissions(administrator=True))
         await ctx.send(embed=EmbedBuilder.info("🔗 Invite", f"[Click here]({invite_url})"))
 
-    # ---------- AFK (fixed) ----------
+    # ---------- AFK (FIXED) ----------
     @commands.hybrid_command(name="afk")
     async def afk(self, ctx, *, reason: str = "AFK"):
         db = Database()
@@ -204,13 +203,17 @@ class Utility(commands.Cog):
             (ctx.author.id, ctx.guild.id, reason, now.isoformat(), ctx.author.nick or ctx.author.name)
         )
         await db.close()
-        # Prevent triggering the on_message auto-remove for this command's own message
-        self.afk_recent[ctx.author.id] = time.time()
+
+        # Ignore the exact command message so we don't instantly remove AFK
+        if ctx.message:   # prefix command – store message id
+            self.afk_ignore_messages.add(ctx.message.id)
+
         try:
             if not ctx.author.nick or not ctx.author.nick.startswith("[AFK]"):
                 await ctx.author.edit(nick=f"[AFK] {ctx.author.display_name}"[:32])
         except:
             pass
+
         embed = discord.Embed(
             description=f"{ctx.author.mention} is now AFK: **{reason}**",
             color=Colors.SUCCESS
@@ -222,16 +225,14 @@ class Utility(commands.Cog):
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-        # AFK return check (with recent filter)
-        now = time.time()
-        if message.author.id in self.afk_recent:
-            # If set less than 2 seconds ago, ignore
-            if now - self.afk_recent[message.author.id] < 2.0:
-                return
-            else:
-                del self.afk_recent[message.author.id]
+
+        # Skip if this is the message that just set AFK
+        if message.id in self.afk_ignore_messages:
+            self.afk_ignore_messages.discard(message.id)
+            return
 
         db = Database()
+        # Check if sender is AFK → remove AFK
         afk = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         if afk:
             await db.execute("DELETE FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
@@ -248,7 +249,7 @@ class Utility(commands.Cog):
             await message.channel.send(embed=embed, delete_after=5)
             return
 
-        # AFK mentions
+        # Notify others when AFK user is mentioned
         if message.mentions:
             for mention in message.mentions:
                 if mention.id == message.author.id:
@@ -279,7 +280,7 @@ class Utility(commands.Cog):
         await db.close()
         await ctx.send(embed=EmbedBuilder.success("Reminder Set!", f"I'll remind you {format_date(remind_at)}"))
 
-    # ---------- Economy (unchanged) ----------
+    # ---------- Economy ----------
     async def get_account(self, user_id, guild_id):
         db = Database()
         acc = await db.fetch("SELECT * FROM economy WHERE user_id=? AND guild_id=?", (user_id, guild_id))
