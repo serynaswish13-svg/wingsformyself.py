@@ -1,8 +1,9 @@
 import discord
 from discord.ext import commands
-import asyncio, os, traceback
+import asyncio, os, traceback, time, threading
 from aiohttp import web
 from dotenv import load_dotenv
+from dashboard import run_dashboard
 
 load_dotenv()
 
@@ -18,6 +19,7 @@ class WingsForMyself(commands.Bot):
         self.logging = None
         self.snipe_cache = {}
         self.esnipe_cache = {}
+        self.start_time = time.time()
 
     async def setup_hook(self):
         from systems.database import Database
@@ -57,6 +59,10 @@ class WingsForMyself(commands.Bot):
         self.tree.clear_commands(guild=None)
         await self.tree.sync()
         print("✅ Slash commands synced")
+
+        # Start dashboard
+        threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
+        print("🌐 Dashboard on port 5000")
 
     async def on_ready(self):
         print(f"🟢 {self.user} online in {len(self.guilds)} guilds")
