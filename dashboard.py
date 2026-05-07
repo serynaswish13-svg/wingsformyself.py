@@ -1,6 +1,6 @@
-import os
 import time
 from datetime import datetime
+import asyncio
 from flask import Flask, render_template_string
 from systems.database import Database
 
@@ -73,7 +73,6 @@ def index():
     guilds = []
     commands_count = len(bot.commands)
     
-    import asyncio
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     
@@ -107,4 +106,4 @@ def index():
 
 def run_dashboard(bot):
     app.config['bot'] = bot
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    app.run(host='0.0.0.0', port=10000, debug=False)

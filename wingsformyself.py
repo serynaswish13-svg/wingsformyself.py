@@ -1,11 +1,9 @@
 import discord
 from discord.ext import commands
 import asyncio, os, traceback, time, threading
-from aiohttp import web
-from dotenv import load_dotenv
-from dashboard import run_dashboard
+from dotenv import dotenv_values
 
-load_dotenv()
+config = dotenv_values(".env")
 
 class WingsForMyself(commands.Bot):
     def __init__(self):
@@ -61,26 +59,15 @@ class WingsForMyself(commands.Bot):
         print("✅ Slash commands synced")
 
         # Start dashboard
+        from dashboard import run_dashboard
         threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
-        print("🌐 Dashboard on port 5000")
+        print("🌐 Dashboard on port 10000")
 
     async def on_ready(self):
         print(f"🟢 {self.user} online in {len(self.guilds)} guilds")
         await self.change_presence(activity=discord.Activity(
             type=discord.ActivityType.watching, name=",,help"
         ))
-        self.loop.create_task(self.start_web())
-
-    async def start_web(self):
-        async def handle(request):
-            return web.Response(text="WingsForMyself is alive!")
-        app = web.Application()
-        app.router.add_get('/', handle)
-        runner = web.AppRunner(app)
-        await runner.setup()
-        site = web.TCPSite(runner, '0.0.0.0', 10000)
-        await site.start()
-        print("🌐 Web server on port 10000")
 
     async def on_message(self, message):
         if message.author.bot:
@@ -88,4 +75,4 @@ class WingsForMyself(commands.Bot):
         await self.process_commands(message)
 
 bot = WingsForMyself()
-bot.run(os.getenv("BOT_TOKEN"))
+bot.run(config["BOT_TOKEN"])
