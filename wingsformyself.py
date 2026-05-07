@@ -1,8 +1,6 @@
 import discord
 from discord.ext import commands
-import asyncio
-import os
-import traceback
+import asyncio, os, traceback
 from aiohttp import web
 from dotenv import load_dotenv
 
@@ -14,21 +12,23 @@ class WingsForMyself(commands.Bot):
         super().__init__(
             command_prefix=commands.when_mentioned_or(",,"),
             intents=intents,
-            help_command=None,          # No default help
+            help_command=None,
             case_insensitive=True,
         )
         self.logging = None
+        self.snipe_cache = {}
+        self.esnipe_cache = {}
 
     async def setup_hook(self):
-        # Database & logging
         from systems.database import Database
         from systems.logging import LoggingSystem
+
         db = Database()
         await db.setup()
         await db.close()
+
         self.logging = LoggingSystem(self)
 
-        # Load all cogs – errors will be printed clearly
         cogs = [
             "cogs.errors",
             "cogs.events",
@@ -50,22 +50,20 @@ class WingsForMyself(commands.Bot):
                 print(f"❌ {cog}: {e}")
                 traceback.print_exc()
 
-        # Clear any leftover global commands and sync fresh
         self.tree.clear_commands(guild=None)
         await self.tree.sync()
         print("✅ Slash commands synced")
 
     async def on_ready(self):
-        print(f"🟢 {self.user} online in {len(self.guilds)} servers")
+        print(f"🟢 {self.user} online in {len(self.guilds)} guilds")
         await self.change_presence(activity=discord.Activity(
             type=discord.ActivityType.watching, name=",,help"
         ))
-        # Start the web server for Render health checks
         self.loop.create_task(self.start_web())
 
     async def start_web(self):
         async def handle(request):
-            return web.Response(text="Alive")
+            return web.Response(text="WingsForMyself is alive!")
         app = web.Application()
         app.router.add_get('/', handle)
         runner = web.AppRunner(app)
@@ -74,18 +72,10 @@ class WingsForMyself(commands.Bot):
         await site.start()
         print("🌐 Web server on port 10000")
 
-    # IMPORTANT: Make sure ALL on_message listeners actually process commands
     async def on_message(self, message):
         if message.author.bot:
             return
-        # Allow other cogs' on_message to run, then process commands
         await self.process_commands(message)
 
-# Create and run
 bot = WingsForMyself()
-
-@bot.event
-async def on_error(event, *args, **kwargs):
-    print(f"Error in {event}:", traceback.format_exc())
-
 bot.run(os.getenv("BOT_TOKEN"))
