@@ -15,18 +15,18 @@ AUTHORIZATION_BASE_URL = "https://discord.com/api/oauth2/authorize"
 TOKEN_URL = "https://discord.com/api/oauth2/token"
 
 # ──────────────────────────────────────────────
-#  Helper – run async coroutine on bot’s event loop
-# ──────────────────────────────────────────────
 def run_on_loop(coro):
-    """Schedule a coroutine on the bot’s main loop and wait for the result."""
     bot = app.config['bot']
     future = asyncio.run_coroutine_threadsafe(coro, bot.loop)
     return future.result(timeout=15)
 
+def get_user():
+    return session.get('user')
+
 # ═══════════════════════════════════════════════════════════════════
-#  HTML BASE TEMPLATE
+#  BASE TEMPLATE
 # ═══════════════════════════════════════════════════════════════════
-BASE = r"""
+BASE_TEMPLATE = r"""
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
@@ -112,12 +112,12 @@ BASE = r"""
 <body>
     <nav class="navbar">
         <div class="logo">Wings<span>ForMyself</span></div>
-        <a href="/" class="{{ active_home }}">Home</a>
-        <a href="/commands" class="{{ active_commands }}">Commands</a>
-        <a href="/about" class="{{ active_about }}">About</a>
-        <a href="/invite" class="{{ active_invite }}">Add to Server</a>
+        <a href="/" class="{% if active_page == 'home' %}active{% endif %}">Home</a>
+        <a href="/commands" class="{% if active_page == 'commands' %}active{% endif %}">Commands</a>
+        <a href="/about" class="{% if active_page == 'about' %}active{% endif %}">About</a>
+        <a href="/invite" class="{% if active_page == 'invite' %}active{% endif %}">Add to Server</a>
         {% if user %}
-        <a href="/dashboard" class="{{ active_dashboard }}">My Servers</a>
+        <a href="/dashboard" class="{% if active_page == 'dashboard' %}active{% endif %}">My Servers</a>
         {% endif %}
         <div class="user-menu">
             {% if user %}
@@ -175,26 +175,19 @@ BASE = r"""
 </html>
 """
 
+# ═══════════════════════════════════════════════════════════════════
+#  PAGE HELPERS
+# ═══════════════════════════════════════════════════════════════════
 def render_page(active, content, user=None):
-    now = datetime.utcnow().year
-    html = BASE.replace("{{ content|safe }}", content).replace("{{ year }}", str(now))
-    for page in ['home','commands','about','invite','dashboard']:
-        html = html.replace(f"{{{{ active_{page} }}}}", "active" if active==page else "")
-    # Replace user info
-    if user:
-        html = html.replace("{{ user.username }}", user['username'])
-        html = html.replace("{{ user.avatar_url }}", user['avatar_url'])
-    else:
-        html = html.replace("{{ user.username }}", "").replace("{{ user.avatar_url }}", "")
-    return html
-
-def get_user():
-    return session.get('user')
+    return render_template_string(BASE_TEMPLATE,
+                                  active_page=active,
+                                  content=content,
+                                  user=user,
+                                  year=datetime.utcnow().year)
 
 # ═══════════════════════════════════════════════════════════════════
 #  PAGES
 # ═══════════════════════════════════════════════════════════════════
-
 def home_page():
     bot = app.config['bot']
     online = bot.is_ready()
@@ -232,27 +225,27 @@ def home_page():
 
 def commands_page():
     cats = {
-        "Moderation": [("ban @user [reason]","Ban"),("unban <id>","Unban"),("hardban @user","Ban+auto‑ban"),("softban @user","Purge messages"),("kick @user","Kick"),("timeout @user <dur>","Timeout"),("mute/unmute","Timeout alias"),("rmute/unrmute","Reaction mute"),("imute/unimute","Image mute"),("warn @user <reason>","Warn"),("warnings @user","View warnings"),("clearwarns @user","Clear warnings"),("jail @user [dur]","Jail"),("unjail @user","Unjail"),("modsetup","Auto‑setup"),("modlogs @user","Mod history"),("modlogschannel #ch","Set modlog"),("purge <amount>","Delete messages"),("slowmode <sec>","Slowmode"),("lock/unlock","Lock channel"),("hide/unhide","Hide channel"),("lockall/unlockall","All channels"),("hideall/unhideall","All channels"),("nuke","Clone+delete"),("warnconfig","Thresholds"),("hardbanlist/remove","Manage hardbans")],
-        "Voice": [("vcsetup","Setup wizard"),("vcname <name>","Rename VC"),("vclimit <0-99>","Set limit"),("vclock/vcunlock","Lock/unlock"),("vckick @user","Kick"),("vcmute/vcunmute","Mute"),("vcdeafen/vcundeafen","Deafen"),("vcwhitelist/vcblock","Access"),("vcclaim","Claim"),("vctransfer @user","Transfer"),("vcinfo","Info"),("vcactivity","Activity")],
-        "Economy": [("bal","Balance"),("daily","Daily"),("work","Work"),("deposit/withdraw","Bank"),("give @user <amt>","Give"),("rob @user","Rob")],
-        "Leveling": [("rank","Rank"),("lb","Leaderboard"),("levelconfig xp/cooldown/channel/dm/toggle/set/reset/reward/show","Configure")],
+        "Moderation": [("ban @user [reason]","Ban"),("unban <id>","Unban"),("hardban @user","Ban+auto‑ban"),("softban @user","Purge"),("kick @user","Kick"),("timeout @user <dur>","Timeout"),("mute/unmute","Timeout alias"),("rmute/unrmute","Reaction mute"),("imute/unimute","Image mute"),("warn @user <reason>","Warn"),("warnings @user","View"),("clearwarns @user","Clear"),("jail @user [dur]","Jail"),("unjail @user","Unjail"),("modsetup","Auto‑setup"),("modlogs @user","History"),("modlogschannel #ch","Set log"),("purge <amount>","Delete"),("slowmode <sec>","Slowmode"),("lock/unlock","Lock"),("hide/unhide","Hide"),("lockall/unlockall","All lock"),("hideall/unhideall","All hide"),("nuke","Clone+delete"),("warnconfig","Thresholds"),("hardbanlist/remove","Manage hardbans")],
+        "Voice": [("vcsetup","Setup wizard"),("vcname <name>","Rename VC"),("vclimit <0-99>","Limit"),("vclock/vcunlock","Lock/unlock"),("vckick @user","Kick from VC"),("vcmute/vcunmute","Mute"),("vcdeafen/vcundeafen","Deafen"),("vcwhitelist/vcblock","Access"),("vcclaim","Claim"),("vctransfer @user","Transfer"),("vcinfo","Info"),("vcactivity","Activity")],
+        "Economy": [("bal","Balance"),("daily","Daily coins"),("work","Work"),("deposit/withdraw","Bank"),("give @user <amt>","Give coins"),("rob @user","Rob coins")],
+        "Leveling": [("rank","Check rank"),("lb","Leaderboard"),("levelconfig xp/cooldown/channel/dm/toggle/set/reset/reward/show","Configure")],
         "Roles": [("role create/delete/rename/color/info/give/take","Manage"),("role restore toggle/save","Persistence"),("welcome/leave channel/message/webhook/selfdestruct","Greetings"),("autorole add/remove/list","Auto‑role")],
-        "Activity Roles": [("activityrole add/remove/list/check","Activity‑based")],
+        "Activity Roles": [("activityrole add/remove/list/check","Activity‑based roles")],
         "Reactions": [("rr <msgID> :emoji: @role","Reaction role"),("popularity threshold/role","Popularity")],
         "Webhooks": [("webhook","UI panel"),("whcreate/whsend/whdelete/whlist","Manage")],
-        "Utility": [("ping","Latency"),("uptime","Uptime"),("dashboard","Link"),("panel","Link"),("userinfo","User info"),("serverinfo","Server info"),("avatar","Avatar"),("invite","Invite link"),("afk","AFK"),("remind","Reminder"),("snipe/es","Deleted/edited"),("clearsnipe","Clear"),("embed <json>","JSON embed"),("autopublish","Auto‑publish")],
-        "Settings": [("settings","Menu"),("prefix","Change prefix"),("alias add/remove/list","Aliases")],
-        "Automod": [("automod nsfw/spam/caps/links/invites/blacklist/channels/show","Configure")],
+        "Utility": [("ping","Latency"),("uptime","Uptime"),("dashboard","Web dashboard"),("panel","Web dashboard"),("userinfo","User info"),("serverinfo","Server info"),("avatar","Avatar"),("invite","Invite link"),("afk","AFK status"),("remind","Reminder"),("snipe/es","Deleted/edited msgs"),("clearsnipe","Clear snipe"),("embed <json>","JSON embed"),("autopublish","Auto‑publish")],
+        "Settings": [("settings","Menu"),("prefix <new>","Change prefix"),("alias add/remove/list","Aliases")],
+        "Automod": [("automod nsfw/spam/caps/links/invites/blacklist/channels/show","Configure automod")],
         "Vanity": [("vanity code/role/channel/strict/toggle/check/show","Vanity system")],
-        "Owner": [("botname","Username"),("botavatar","Avatar"),("botstatus","Status")],
+        "Owner": [("botname","Bot username"),("botavatar","Bot avatar"),("botstatus","Bot status")],
     }
     cmd_html = ""
     for cat, cmds in cats.items():
-        cmd_html += f'<div class="cmd-cat"><h3>{cat}</h3>'
+        cmd_html += f'<div class="card"><h2>{cat}</h2>'
         for name, desc in cmds:
-            cmd_html += f'<div class="cmd-item"><span class="name">,,{name}</span><span class="desc">{desc}</span></div>'
+            cmd_html += f'<div class="form-row"><span style="font-weight:600;color:var(--accent);min-width:180px;">,,{name}</span><span style="color:var(--muted);">{desc}</span></div>'
         cmd_html += '</div>'
-    content = f'<h1>Command Reference</h1><p class="subtitle">All commands work with <code>,,</code> prefix or slash <code>/</code></p><div class="card">{cmd_html}</div>'
+    content = f'<h1>Command Reference</h1><p class="subtitle">All commands use the prefix <code>,,</code> or slash <code>/</code></p>{cmd_html}'
     return render_page("commands", content, get_user())
 
 def about_page():
@@ -289,9 +282,6 @@ def invite_page():
     """
     return render_page("invite", content, get_user())
 
-# ═══════════════════════════════════════════════════════════════════
-#  USER DASHBOARD (logged in)
-# ═══════════════════════════════════════════════════════════════════
 def user_dashboard_page(user):
     bot = app.config['bot']
     headers = {"Authorization": f"Bearer {user['access_token']}"}
@@ -300,7 +290,7 @@ def user_dashboard_page(user):
         user_guilds = resp.json() if resp.status_code == 200 else []
     except:
         user_guilds = []
-    admin_guilds = [g for g in user_guilds if (g.get('permissions',0) & 0x20) == 0x20]  # MANAGE_GUILD
+    admin_guilds = [g for g in user_guilds if (g.get('permissions',0) & 0x20) == 0x20]
     bot_guild_ids = [g.id for g in bot.guilds]
     mutual = [g for g in admin_guilds if int(g['id']) in bot_guild_ids]
 
@@ -324,14 +314,13 @@ def user_dashboard_page(user):
     return render_page("dashboard", content, user)
 
 # ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT
+#  SERVER MANAGEMENT (fully working)
 # ═══════════════════════════════════════════════════════════════════
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
     if not guild:
         return render_page("home", '<div class="card"><p>Server not found.</p></div>', get_user())
 
-    # Fetch all data using run_on_loop
     async def fetch():
         db = Database()
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (guild_id,))
@@ -366,19 +355,16 @@ def manage_page(bot, guild_id, message=""):
     role_opts = lambda sid=0: "".join(f'<option value="{r.id}" {"selected" if r.id==sid else ""}>{r.name}</option>' for r in guild.roles if not r.managed and r.name!="@everyone")
     cat_opts = lambda sid=0: "".join(f'<option value="{cat.id}" {"selected" if cat.id==sid else ""}>{cat.name}</option>' for cat in guild.categories)
 
-    # Modlog HTML
     log_html = ""
     for m in modlogs:
         ts = datetime.fromisoformat(m[4]) if isinstance(m[4], str) else m[4]
         log_html += f'<div class="log-entry"><span class="time">{ts.strftime("%m/%d %H:%M")}</span><span class="action">{m[0].upper()}</span><span class="details">User: {m[1]} | Mod: {m[2]} | {m[3] or "No reason"}</span></div>'
 
-    # Reaction roles HTML
     rr_html = ""
     for r in rr_data:
         role = guild.get_role(r[2])
         rr_html += f'<div class="log-entry"><span>{r[1]}</span> → {role.mention if role else "Deleted"} (msg {r[0]})</div>'
 
-    # Blacklist editor
     bl_words_val = bl_words['value'] if bl_words else ""
     bl_list = [w.strip() for w in bl_words_val.split(',') if w.strip()] if bl_words_val else []
 
@@ -411,7 +397,7 @@ def manage_page(bot, guild_id, message=""):
         <form method="POST" class="form-row"><label>XP per msg</label><input name="xp_per" value="{lc['xp_per_message'] if lc else 15}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="xp_per"></form>
         <form method="POST" class="form-row"><label>Cooldown (s)</label><input name="cooldown" value="{lc['xp_cooldown'] if lc else 60}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="cooldown"></form>
         <form method="POST" class="form-row"><label>Level‑up Channel</label><select name="level_channel">{ch_opts(lc['level_up_channel'] if lc else 0)}</select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="level_channel"></form>
-        <form method="POST" class="form-row"><label>Level‑up Message</label><input name="level_message" value="{lc['level_up_message'] if lc else ''}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="level_message"></form>
+        <form method="POST" class="form-row"><label>Level‑up Message</label><input name="level_message" value="{lc['level_up_message'] if lc else ''}" placeholder="{{user.mention}} reached level {{level}}!"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="level_message"></form>
         <form method="POST" class="form-row"><label>DM on Level‑up</label><select name="dm"><option value="on" {on(lc and lc['dm_on_level'])}>On</option><option value="off" {off(lc and lc['dm_on_level'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="dm"></form>
     </div>
 
@@ -484,7 +470,6 @@ def about_route():
 def invite_route():
     return invite_page()
 
-# Login / Logout
 @app.route('/login')
 def login():
     state = secrets.token_urlsafe(16)
@@ -539,7 +524,6 @@ def dashboard_route():
         return redirect('/login')
     return user_dashboard_page(user)
 
-# Customize (bot owner)
 @app.route('/customize', methods=['GET','POST'])
 def customize_route():
     bot = app.config['bot']
@@ -565,11 +549,13 @@ def customize_route():
                 message = "Status updated."
         except Exception as e:
             message = f"Error: {e}"
-    # Show customize page (you can reuse customize_page from earlier)
-    # Omitted for brevity; same as before
-    return "Customize page (not fully shown here for length) – it works the same way."
+    # Quick customize page
+    content = f'<h1>Customize Bot</h1><div class="msg">{message}</div>' if message else '<h1>Customize Bot</h1>'
+    content += '''<form method="POST" class="card"><label>Avatar URL:</label><input name="avatar_url"><button class="btn btn-primary btn-sm">Update</button></form>
+    <form method="POST" class="card"><label>Username:</label><input name="username"><button class="btn btn-primary btn-sm">Update</button></form>
+    <form method="POST" class="card"><label>Status:</label><select name="status_type"><option value="watching">Watching</option><option value="playing">Playing</option><option value="listening">Listening</option></select><input name="status_text" placeholder=",,help"><button class="btn btn-primary btn-sm">Update</button></form>'''
+    return render_page("home", content, get_user())
 
-# Manage route
 @app.route('/manage/<int:guild_id>', methods=['GET','POST'])
 def manage_route(guild_id):
     bot = app.config['bot']
