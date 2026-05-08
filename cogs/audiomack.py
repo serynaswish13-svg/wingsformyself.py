@@ -12,7 +12,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  SCROBBLE
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="scrobble", aliases=["sc"])
+    @commands.command(name="scrobble", aliases=["sc"])
     async def scrobble(self, ctx, *, song: str):
         """Scrobble a song you're listening to on Audiomack."""
         # Parse song and artist (format: "Song Name by Artist" or "Song Name - Artist")
@@ -51,7 +51,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  RECENT SCROBBLES
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="recent", aliases=["rt", "recenttracks"])
+    @commands.command(name="recent", aliases=["rt", "recenttracks"])
     async def recent(self, ctx, user: discord.Member = None):
         """View your recent scrobbles."""
         target = user or ctx.author
@@ -87,7 +87,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  TOP SONGS
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="topsongs", aliases=["ts"])
+    @commands.command(name="topsongs", aliases=["ts"])
     async def topsongs(self, ctx, user: discord.Member = None, period: str = "all"):
         """View your top scrobbled songs. Period: all, week, month"""
         target = user or ctx.author
@@ -136,7 +136,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  STATS
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="amstats", aliases=["ams"])
+    @commands.command(name="amstats", aliases=["ams"])
     async def amstats(self, ctx, user: discord.Member = None):
         """View your Audiomack scrobbling stats."""
         target = user or ctx.author
@@ -189,7 +189,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  LEADERBOARD
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="topscrobblers", aliases=["tsl"])
+    @commands.command(name="topscrobblers", aliases=["tsl"])
     async def topscrobblers(self, ctx):
         """View the server's top scrobblers."""
         db = Database()
@@ -221,7 +221,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  SEARCH AUDIOMACK
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="amsearch", aliases=["ams"])
+    @commands.command(name="amsearch", aliases=["ams"])
     async def amsearch(self, ctx, *, query: str):
         """Get an Audiomack search link."""
         search_query = query.replace(" ", "+")
@@ -239,7 +239,7 @@ class Audiomack(commands.Cog):
     # ═════════════════════════════════════════════════════════════
     #  NOW PLAYING (manual)
     # ═════════════════════════════════════════════════════════════
-    @commands.hybrid_command(name="nowplaying", aliases=["np"])
+    @commands.command(name="nowplaying", aliases=["np"])
     async def nowplaying(self, ctx, user: discord.Member = None):
         """See what someone last scrobbled."""
         target = user or ctx.author
