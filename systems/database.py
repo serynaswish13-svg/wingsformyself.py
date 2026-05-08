@@ -400,6 +400,16 @@ class Database:
                 name TEXT NOT NULL,
                 json_data TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS scrobbles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                song_name TEXT NOT NULL,
+                artist TEXT,
+                platform TEXT DEFAULT 'am',
+                scrobbled_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
             """
             await conn.executescript(schema)
             await conn.commit()
