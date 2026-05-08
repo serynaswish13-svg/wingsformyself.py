@@ -32,11 +32,8 @@ class Moderation(commands.Cog):
                         member = guild.get_member(r[2])
                         role = guild.get_role(r[6])
                         if member and role:
-                            try:
-                                await member.remove_roles(role, reason="Jail sentence expired")
-                            except:
-                                pass
-                            # Notify jail channel
+                            try: await member.remove_roles(role, reason="Jail sentence expired")
+                            except: pass
                             jail_channel_id = r[7] if len(r) > 7 else None
                             if not jail_channel_id:
                                 config = await db.fetch("SELECT jail_channel_id FROM guild_config WHERE guild_id=?", (guild.id,))
@@ -48,8 +45,7 @@ class Moderation(commands.Cog):
                                     await jail_channel.send(embed=embed)
                     await db.execute("DELETE FROM jailed_users WHERE id=?", (r[0],))
                 await db.close()
-            except Exception as e:
-                print(f"Jail check error: {e}")
+            except Exception as e: print(f"Jail check error: {e}")
             await asyncio.sleep(30)
 
     @commands.Cog.listener()
@@ -66,7 +62,6 @@ class Moderation(commands.Cog):
         if after.channel.id not in cache: cache[after.channel.id] = deque(maxlen=20)
         cache[after.channel.id].appendleft({"author": before.author, "before": before.content, "after": after.content, "timestamp": datetime.utcnow()})
 
-    # ========== AUTOMOD LISTENER ==========
     @commands.Cog.listener()
     async def on_message(self, message):
         if message.author.bot or not message.guild: return
@@ -78,7 +73,7 @@ class Moderation(commands.Cog):
         if monitored and monitored['value']:
             allowed = [int(c.strip()) for c in monitored['value'].split(',') if c.strip().isdigit()]
             if allowed and message.channel.id not in allowed: await db.close(); return
-        if config['automod_nsfw'] if 'automod_nsfw' in config else 0:
+        if config.get('automod_nsfw', 0):
             for att in message.attachments:
                 url_lower = att.url.lower()
                 for pattern in NSFW_PATTERNS:
@@ -88,7 +83,7 @@ class Moderation(commands.Cog):
                         await message.channel.send(f"{message.author.mention} NSFW/gore content blocked.", delete_after=5)
                         await self._log_automod(message.guild, message.author, "NSFW blocked")
                         await db.close(); return
-        if config['automod_blacklist'] if 'automod_blacklist' in config else 0:
+        if config.get('automod_blacklist', 0):
             words = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (message.guild.id,))
             if words and words['value']:
                 for word in words['value'].lower().split(','):
@@ -99,10 +94,10 @@ class Moderation(commands.Cog):
                         await message.channel.send(f"{message.author.mention} That word is blacklisted.", delete_after=5)
                         await self._log_automod(message.guild, message.author, f"Blacklist: {word}")
                         await db.close(); return
-        if config['automod_spam'] if 'automod_spam' in config else 0: await self._check_spam(message)
-        if config['automod_caps'] if 'automod_caps' in config else 0: await self._check_caps(message)
-        if config['automod_links'] if 'automod_links' in config else 0: await self._check_links(message)
-        if config['automod_invites'] if 'automod_invites' in config else 0: await self._check_invites(message)
+        if config.get('automod_spam', 0): await self._check_spam(message)
+        if config.get('automod_caps', 0): await self._check_caps(message)
+        if config.get('automod_links', 0): await self._check_links(message)
+        if config.get('automod_invites', 0): await self._check_invites(message)
         await db.close()
 
     async def _log_automod(self, guild, user, reason):
@@ -183,10 +178,8 @@ class Moderation(commands.Cog):
             return any(role.id in allowed for role in message.author.roles)
         return False
 
-    # ========== HELPER ==========
     async def _check(self, ctx, user, action, immune=None):
-        if user.id == ctx.author.id:
-            await ctx.send(f"You cannot {action} yourself.", ephemeral=True); return False
+        if user.id == ctx.author.id: await ctx.send(f"You cannot {action} yourself.", ephemeral=True); return False
         ok, err = await HierarchyCheck.can_moderate(self.bot, ctx.author, user, ctx.guild, action)
         if not ok: await ctx.send(err, ephemeral=True); return False
         if immune and await has_fake_permission(self.bot, user, ctx.guild, immune):
@@ -197,20 +190,19 @@ class Moderation(commands.Cog):
         try: asyncio.ensure_future(user.send(msg))
         except: pass
 
-    # ========== ALL COMMANDS (ban, kick, jail, etc.) ==========
+    # ========== COMMANDS ==========
     @commands.hybrid_command(name="ban")
     @commands.has_permissions(ban_members=True)
-    @commands.bot_has_permissions(ban_members=True)
-    async def ban(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def ban(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "ban", "immune_ban"): return
         await ctx.guild.ban(user, reason=f"Banned by {ctx.author}: {reason}", delete_message_days=0)
-        self._dm(user, f"You were banned from {ctx.guild.name}.")
+        self._dm(user, f"Banned from {ctx.guild.name}.")
         await self.bot.logging.log_mod_action(ctx.guild, "ban", user, ctx.author, reason)
         await ctx.send(f"Banned {user.mention}.")
 
     @commands.hybrid_command(name="unban")
     @commands.has_permissions(ban_members=True)
-    async def unban(self, ctx, user_id: str, *, reason: str = "No reason"):
+    async def unban(self, ctx, user_id: str, *, reason: str="No reason"):
         try: user = await self.bot.fetch_user(int(user_id))
         except: return await ctx.send("Invalid ID.", ephemeral=True)
         try: await ctx.guild.unban(user, reason=f"Unbanned by {ctx.author}: {reason}")
@@ -220,7 +212,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="hardban")
     @commands.has_permissions(ban_members=True)
-    async def hardban(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def hardban(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "hardban", "immune_ban"): return
         db = Database()
         await db.execute("INSERT OR REPLACE INTO hardbans (user_id,guild_id,reason,moderator_id) VALUES (?,?,?,?)", (user.id, ctx.guild.id, reason, ctx.author.id))
@@ -232,7 +224,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="softban")
     @commands.has_permissions(ban_members=True)
-    async def softban(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def softban(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "softban"): return
         await ctx.guild.ban(user, reason=f"Softbanned by {ctx.author}: {reason}", delete_message_days=7)
         await ctx.guild.unban(user, reason="Softban unban")
@@ -242,7 +234,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="kick")
     @commands.has_permissions(kick_members=True)
-    async def kick(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def kick(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "kick", "immune_kick"): return
         await ctx.guild.kick(user, reason=f"Kicked by {ctx.author}: {reason}")
         self._dm(user, f"Kicked from {ctx.guild.name}.")
@@ -251,7 +243,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="timeout")
     @commands.has_permissions(moderate_members=True)
-    async def timeout(self, ctx, user: discord.Member, duration: str = "1h", *, reason: str = "No reason"):
+    async def timeout(self, ctx, user: discord.Member, duration: str="1h", *, reason: str="No reason"):
         if not await self._check(ctx, user, "timeout", "immune_mute"): return
         secs = parse_duration(duration)
         if not secs: return await ctx.send("Invalid duration.", ephemeral=True)
@@ -262,12 +254,10 @@ class Moderation(commands.Cog):
         await ctx.send(f"Timed out {user.mention}.")
 
     @commands.hybrid_command(name="mute")
-    @commands.has_permissions(moderate_members=True)
-    async def mute(self, ctx, user: discord.Member, duration: str = "1h", *, reason: str = "No reason"):
+    async def mute(self, ctx, user: discord.Member, duration: str="1h", *, reason: str="No reason"):
         await self.timeout(ctx, user, duration, reason=reason)
 
     @commands.hybrid_command(name="unmute")
-    @commands.has_permissions(moderate_members=True)
     async def unmute(self, ctx, user: discord.Member):
         await user.timeout(None, reason=f"Unmuted by {ctx.author}")
         await self.bot.logging.log_mod_action(ctx.guild, "unmute", user, ctx.author, "Unmuted")
@@ -275,7 +265,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="rmute")
     @commands.has_permissions(manage_roles=True)
-    async def rmute(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def rmute(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "rmute"): return
         db = Database()
         config = await db.fetch("SELECT muted_role_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
@@ -304,7 +294,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="imute")
     @commands.has_permissions(manage_roles=True)
-    async def imute(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def imute(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "imute"): return
         role = discord.utils.get(ctx.guild.roles, name="Image Muted")
         if not role:
@@ -325,7 +315,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="warn")
     @commands.has_permissions(manage_messages=True)
-    async def warn(self, ctx, user: discord.Member, *, reason: str = "No reason"):
+    async def warn(self, ctx, user: discord.Member, *, reason: str="No reason"):
         if not await self._check(ctx, user, "warn", "immune_warn"): return
         db = Database()
         await db.execute("INSERT INTO warnings (guild_id,user_id,moderator_id,reason) VALUES (?,?,?,?)", (ctx.guild.id, user.id, ctx.author.id, reason))
@@ -344,16 +334,12 @@ class Moderation(commands.Cog):
         msg = f"Warned {user.mention}. Total: {count[0]}"
         if action:
             try:
-                if action == "mute":
+                if action=="mute":
                     secs = parse_duration(dur or "1h")
                     await user.timeout(discord.utils.utcnow()+timedelta(seconds=secs), reason=f"Auto: {count[0]} warns")
                     msg += " (auto-muted)"
-                elif action == "kick":
-                    await ctx.guild.kick(user, reason=f"Auto: {count[0]} warns")
-                    msg += " (auto-kicked)"
-                elif action == "ban":
-                    await ctx.guild.ban(user, reason=f"Auto: {count[0]} warns", delete_message_days=1)
-                    msg += " (auto-banned)"
+                elif action=="kick": await ctx.guild.kick(user, reason=f"Auto: {count[0]} warns"); msg += " (auto-kicked)"
+                elif action=="ban": await ctx.guild.ban(user, reason=f"Auto: {count[0]} warns", delete_message_days=1); msg += " (auto-banned)"
             except: pass
         await ctx.send(msg)
 
@@ -375,114 +361,93 @@ class Moderation(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
 
     @commands.hybrid_command(name="clearwarns")
-    @commands.has_permissions(manage_messages=True)
     async def clearwarns(self, ctx, user: discord.Member):
         db = Database()
         await db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?", (ctx.guild.id, user.id))
         await db.close()
         await ctx.send(f"Warnings cleared for {user.mention}.")
 
-    # ========== JAIL (with notifications) ==========
+    # ========== JAIL ==========
     @commands.hybrid_command(name="jail")
     @commands.has_permissions(manage_roles=True)
-    @commands.bot_has_permissions(manage_roles=True)
-    async def jail(self, ctx, user: discord.Member, duration: str = None, *, reason: str = "No reason"):
+    async def jail(self, ctx, user: discord.Member, duration: str=None, *, reason: str="No reason"):
         if not await self._check(ctx, user, "jail", "bypass_jail"): return
         db = Database()
         await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (ctx.guild.id,))
         config = await db.fetch("SELECT jail_role_id, jail_channel_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        if not config or not config[0]:
-            await db.close()
-            return await ctx.send("Jail not set up. Use `,,modsetup`.", ephemeral=True)
+        if not config or not config[0]: await db.close(); return await ctx.send("Jail not set up. Use `,,modsetup`.", ephemeral=True)
         role = ctx.guild.get_role(config[0])
-        if not role:
-            await db.close()
-            return await ctx.send("Jail role missing.", ephemeral=True)
+        if not role: await db.close(); return await ctx.send("Jail role missing.", ephemeral=True)
         await user.add_roles(role, reason=f"Jailed by {ctx.author}: {reason}")
-        release = None
-        dur_str = "Permanent"
+        release = None; dur_str = "Permanent"
         if duration:
             secs = parse_duration(duration)
-            if secs:
-                release = (datetime.utcnow() + timedelta(seconds=secs)).isoformat()
-                dur_str = format_duration(secs)
-        await db.execute("INSERT INTO jailed_users (guild_id,user_id,moderator_id,reason,release_at,jail_role_id) VALUES (?,?,?,?,?,?)",
-                         (ctx.guild.id, user.id, ctx.author.id, reason, release, role.id))
+            if secs: release = (datetime.utcnow()+timedelta(seconds=secs)).isoformat(); dur_str = format_duration(secs)
+        await db.execute("INSERT INTO jailed_users (guild_id,user_id,moderator_id,reason,release_at,jail_role_id) VALUES (?,?,?,?,?,?)", (ctx.guild.id, user.id, ctx.author.id, reason, release, role.id))
         await db.close()
-
-        try:
-            await user.send(f"You were jailed in **{ctx.guild.name}**.\nDuration: {dur_str}\nReason: {reason}")
-        except:
-            pass
-
+        try: await user.send(f"Jailed in {ctx.guild.name}. Duration: {dur_str}. Reason: {reason}")
+        except: pass
         await self.bot.logging.log_mod_action(ctx.guild, "jail", user, ctx.author, reason, dur_str)
-
-        jail_channel_id = config[1] if len(config) > 1 and config[1] else None
-        if jail_channel_id:
-            jail_channel = ctx.guild.get_channel(jail_channel_id)
-            if jail_channel:
+        jail_ch = config[1] if len(config)>1 and config[1] else None
+        if jail_ch:
+            jc = ctx.guild.get_channel(jail_ch)
+            if jc:
                 embed = discord.Embed(title="User Jailed", color=Colors.JAIL, timestamp=datetime.utcnow())
                 embed.add_field(name="User", value=f"{user.mention} ({user.id})")
                 embed.add_field(name="Moderator", value=ctx.author.mention)
                 embed.add_field(name="Duration", value=dur_str)
                 embed.add_field(name="Reason", value=reason, inline=False)
                 embed.set_thumbnail(url=user.display_avatar.url)
-                await jail_channel.send(embed=embed)
-
+                await jc.send(embed=embed)
         await ctx.send(f"Jailed {user.mention}. Duration: {dur_str}.")
 
     @commands.hybrid_command(name="unjail")
     @commands.has_permissions(manage_roles=True)
-    @commands.bot_has_permissions(manage_roles=True)
     async def unjail(self, ctx, user: discord.Member):
         db = Database()
         config = await db.fetch("SELECT jail_role_id, jail_channel_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
         if config and config[0]:
             role = ctx.guild.get_role(config[0])
-            if role and role in user.roles:
-                await user.remove_roles(role, reason=f"Unjailed by {ctx.author}")
+            if role and role in user.roles: await user.remove_roles(role, reason=f"Unjailed by {ctx.author}")
         await db.execute("DELETE FROM jailed_users WHERE guild_id=? AND user_id=?", (ctx.guild.id, user.id))
         await db.close()
-
         await self.bot.logging.log_mod_action(ctx.guild, "unjail", user, ctx.author, "Released")
-
-        jail_channel_id = config[1] if config and len(config) > 1 and config[1] else None
-        if jail_channel_id:
-            jail_channel = ctx.guild.get_channel(jail_channel_id)
-            if jail_channel:
+        jail_ch = config[1] if config and len(config)>1 and config[1] else None
+        if jail_ch:
+            jc = ctx.guild.get_channel(jail_ch)
+            if jc:
                 embed = discord.Embed(title="User Unjailed", color=Colors.SUCCESS, timestamp=datetime.utcnow())
                 embed.add_field(name="User", value=f"{user.mention} ({user.id})")
                 embed.add_field(name="Moderator", value=ctx.author.mention)
                 embed.set_thumbnail(url=user.display_avatar.url)
-                await jail_channel.send(embed=embed)
-
+                await jc.send(embed=embed)
         await ctx.send(f"Unjailed {user.mention}.")
 
     # ========== CHANNEL TOOLS ==========
     @commands.hybrid_command(name="lock")
     @commands.has_permissions(manage_channels=True)
-    async def lock(self, ctx, channel: discord.TextChannel = None):
+    async def lock(self, ctx, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         await target.set_permissions(ctx.guild.default_role, send_messages=False)
         await ctx.send(f"Locked {target.mention}.")
 
     @commands.hybrid_command(name="unlock")
     @commands.has_permissions(manage_channels=True)
-    async def unlock(self, ctx, channel: discord.TextChannel = None):
+    async def unlock(self, ctx, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         await target.set_permissions(ctx.guild.default_role, send_messages=None)
         await ctx.send(f"Unlocked {target.mention}.")
 
     @commands.hybrid_command(name="hide")
     @commands.has_permissions(manage_channels=True)
-    async def hide(self, ctx, channel: discord.TextChannel = None):
+    async def hide(self, ctx, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         await target.set_permissions(ctx.guild.default_role, view_channel=False)
         await ctx.send(f"Hidden {target.mention}.")
 
     @commands.hybrid_command(name="unhide")
     @commands.has_permissions(manage_channels=True)
-    async def unhide(self, ctx, channel: discord.TextChannel = None):
+    async def unhide(self, ctx, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         await target.set_permissions(ctx.guild.default_role, view_channel=None)
         await ctx.send(f"Unhidden {target.mention}.")
@@ -525,14 +490,14 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="slowmode")
     @commands.has_permissions(manage_channels=True)
-    async def slowmode(self, ctx, seconds: int, channel: discord.TextChannel = None):
+    async def slowmode(self, ctx, seconds: int, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         await target.edit(slowmode_delay=seconds)
         await ctx.send(f"Slowmode {'on' if seconds else 'off'} in {target.mention}.")
 
     @commands.hybrid_command(name="nuke")
     @commands.has_permissions(manage_channels=True)
-    async def nuke(self, ctx, channel: discord.TextChannel = None):
+    async def nuke(self, ctx, channel: discord.TextChannel=None):
         target = channel or ctx.channel
         new = await target.clone(reason=f"Nuked by {ctx.author}")
         await new.edit(position=target.position)
@@ -541,7 +506,7 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="purge")
     @commands.has_permissions(manage_messages=True)
-    async def purge(self, ctx, amount: int, user: discord.Member = None, *, contains: str = None):
+    async def purge(self, ctx, amount: int, user: discord.Member=None, *, contains: str=None):
         if amount < 1 or amount > 500: return await ctx.send("1-500.", ephemeral=True)
         await ctx.defer(ephemeral=True)
         deleted = 0
@@ -552,8 +517,7 @@ class Moderation(commands.Cog):
         while amount > 0:
             chunk = min(amount, 100)
             msgs = await ctx.channel.purge(limit=chunk, check=check, bulk=True)
-            deleted += len(msgs)
-            amount -= chunk
+            deleted += len(msgs); amount -= chunk
             if len(msgs) < chunk: break
         await ctx.send(f"Purged {deleted} messages.", delete_after=5)
 
@@ -589,7 +553,7 @@ class Moderation(commands.Cog):
             except: results.append("Failed Image Muted.")
         await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,jail_role_id,jail_channel_id,muted_role_id) VALUES (?,?,?,?)", (ctx.guild.id, jail_role.id if jail_role else None, jail_ch.id if jail_ch else None, rmute.id if rmute else None))
         await db.close()
-        await ctx.send("Mod setup complete.\n" + "\n".join(results), ephemeral=True)
+        await ctx.send("Mod setup complete.\n"+"\n".join(results), ephemeral=True)
 
     @commands.hybrid_command(name="modlogs")
     async def modlogs(self, ctx, user: discord.Member):
@@ -617,10 +581,10 @@ class Moderation(commands.Cog):
 
     @commands.hybrid_command(name="warnconfig")
     @commands.has_permissions(administrator=True)
-    async def warnconfig(self, ctx, warn_count: int, action: str, duration: str = "1h"):
+    async def warnconfig(self, ctx, warn_count: int, action: str, duration: str="1h"):
         if action.lower() not in ("mute","kick","ban","none"): return await ctx.send("mute/kick/ban/none.", ephemeral=True)
         db = Database()
-        if action.lower() == "none": await db.execute("DELETE FROM warn_thresholds WHERE guild_id=? AND warn_count=?", (ctx.guild.id, warn_count))
+        if action.lower()=="none": await db.execute("DELETE FROM warn_thresholds WHERE guild_id=? AND warn_count=?", (ctx.guild.id, warn_count))
         else: await db.execute("INSERT OR REPLACE INTO warn_thresholds (guild_id,warn_count,action,duration) VALUES (?,?,?,?)", (ctx.guild.id, warn_count, action.lower(), duration))
         await db.close()
         await ctx.send(f"Threshold: {warn_count} warns → {action}.")
@@ -654,15 +618,13 @@ class Moderation(commands.Cog):
 
     @commands.command(name="botavatar")
     @commands.is_owner()
-    async def botavatar(self, ctx, url: str = None):
+    async def botavatar(self, ctx, url: str=None):
         if not url and ctx.message.attachments: url = ctx.message.attachments[0].url
         if not url: return await ctx.send("Provide URL or image.")
         import aiohttp
         async with aiohttp.ClientSession() as s:
             async with s.get(url) as r:
-                if r.status == 200:
-                    await self.bot.user.edit(avatar=await r.read())
-                    await ctx.send("Avatar updated.")
+                if r.status == 200: await self.bot.user.edit(avatar=await r.read()); await ctx.send("Avatar updated.")
 
     @commands.command(name="botstatus")
     @commands.is_owner()
@@ -673,7 +635,7 @@ class Moderation(commands.Cog):
         await self.bot.change_presence(activity=activity)
         await ctx.send(f"Status set to {status_type} {text}.")
 
-        # ========== AUTOMOD COMMANDS (UPGRADED) ==========
+    # ========== AUTOMOD COMMANDS ==========
     @commands.hybrid_group(name="automod")
     @commands.has_permissions(manage_guild=True)
     async def automod(self, ctx):
@@ -693,89 +655,68 @@ class Moderation(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
 
     @automod.command(name="nsfw")
-    async def am_nsfw(self, ctx, state: str = None, punish: str = None, duration: str = None, *, warning: str = None):
-        """Configure NSFW filter. Punish: delete, mute, kick, ban"""
+    async def am_nsfw(self, ctx, state: str=None, punish: str=None, duration: str=None, *, warning: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"):
-            await db.execute("UPDATE guild_config SET automod_nsfw=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if punish and punish.lower() in ("delete","mute","kick","ban"):
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_punish",punish.lower()))
-        if duration:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_mute_duration",duration))
-        if warning:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_warning",warning))
+        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_nsfw=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if punish and punish.lower() in ("delete","mute","kick","ban"): await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_punish",punish.lower()))
+        if duration: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_mute_duration",duration))
+        if warning: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_warning",warning))
         await db.close()
         parts = []
         if state: parts.append(f"State: {state}")
         if punish: parts.append(f"Punish: {punish}")
-        if duration: parts.append(f"Mute duration: {duration}")
+        if duration: parts.append(f"Mute: {duration}")
         if warning: parts.append("Warning set")
         await ctx.send(f"🍃 NSFW: {', '.join(parts) if parts else 'No changes.'}", ephemeral=True)
 
     @automod.command(name="spam")
-    async def am_spam(self, ctx, state: str = None, threshold: int = None, action: str = None, duration: str = None, delete: str = None):
+    async def am_spam(self, ctx, state: str=None, threshold: int=None, action: str=None, duration: str=None, delete: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"):
-            await db.execute("UPDATE guild_config SET automod_spam=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if threshold:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_threshold",str(threshold)))
-        if action:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_action",action))
-        if duration:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_duration",duration))
-        if delete:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_delete","1" if delete.lower()=="yes" else "0"))
+        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_spam=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if threshold: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_threshold",str(threshold)))
+        if action: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_action",action))
+        if duration: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_duration",duration))
+        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_delete","1" if delete.lower()=="yes" else "0"))
         await db.close()
         await ctx.send("🍃 Spam settings updated.", ephemeral=True)
 
     @automod.command(name="caps")
-    async def am_caps(self, ctx, state: str = None, threshold: int = None, percent: int = None, delete: str = None):
+    async def am_caps(self, ctx, state: str=None, threshold: int=None, percent: int=None, delete: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"):
-            await db.execute("UPDATE guild_config SET automod_caps=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if threshold:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_threshold",str(threshold)))
-        if percent:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_percent",str(percent)))
-        if delete:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_delete","1" if delete.lower()=="yes" else "0"))
+        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_caps=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if threshold: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_threshold",str(threshold)))
+        if percent: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_percent",str(percent)))
+        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_delete","1" if delete.lower()=="yes" else "0"))
         await db.close()
         await ctx.send("🍃 Caps settings updated.", ephemeral=True)
 
     @automod.command(name="links")
-    async def am_links(self, ctx, state: str = None, delete: str = None, whitelist: str = None):
+    async def am_links(self, ctx, state: str=None, delete: str=None, whitelist: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"):
-            await db.execute("UPDATE guild_config SET automod_links=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if delete:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_delete","1" if delete.lower()=="yes" else "0"))
-        if whitelist:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_whitelist",whitelist))
+        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_links=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_delete","1" if delete.lower()=="yes" else "0"))
+        if whitelist: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_whitelist",whitelist))
         await db.close()
         await ctx.send("🍃 Links settings updated.", ephemeral=True)
 
     @automod.command(name="invites")
-    async def am_invites(self, ctx, state: str = None, delete: str = None, whitelist: str = None):
+    async def am_invites(self, ctx, state: str=None, delete: str=None, whitelist: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"):
-            await db.execute("UPDATE guild_config SET automod_invites=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if delete:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_delete","1" if delete.lower()=="yes" else "0"))
-        if whitelist:
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_whitelist",whitelist))
+        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_invites=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_delete","1" if delete.lower()=="yes" else "0"))
+        if whitelist: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_whitelist",whitelist))
         await db.close()
         await ctx.send("🍃 Invites settings updated.", ephemeral=True)
 
     @automod.group(name="blacklist")
     async def am_blacklist(self, ctx):
-        if ctx.invoked_subcommand is None:
-            await ctx.send("`,,automod blacklist add|remove|list`", ephemeral=True)
+        if ctx.invoked_subcommand is None: await ctx.send("`,,automod blacklist add|remove|list`", ephemeral=True)
 
     @am_blacklist.command(name="add")
     async def am_bl_add(self, ctx, *, word: str):
         db = Database()
         cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (ctx.guild.id,))
-        words = (cur['value'] + "," if cur else "") + word.strip().lower()
+        words = (cur['value']+"," if cur else "") + word.strip().lower()
         await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"blacklist_words",words))
         await db.execute("UPDATE guild_config SET automod_blacklist=1 WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
@@ -802,28 +743,23 @@ class Moderation(commands.Cog):
     @automod.command(name="channels")
     async def am_channels(self, ctx, *, channels: str):
         db = Database()
-        if channels.lower() == "all":
-            await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
+        if channels.lower()=="all": await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
         else:
             ids = [str(ch.id) for ch in ctx.message.channel_mentions]
-            if ids:
-                await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"automod_channels",",".join(ids)))
+            if ids: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"automod_channels",",".join(ids)))
         await db.close()
         await ctx.send("🍃 Monitored channels updated.", ephemeral=True)
 
     @automod.command(name="channelmsg")
     async def am_channelmsg(self, ctx, channel: discord.TextChannel, rule_type: str, *, message: str):
-        """Set a custom automod message for a specific channel. Types: nsfw, spam, caps, links, invites, blacklist"""
         valid = ("nsfw","spam","caps","links","invites","blacklist")
-        if rule_type.lower() not in valid:
-            return await ctx.send(f"Types: {', '.join(valid)}", ephemeral=True)
+        if rule_type.lower() not in valid: return await ctx.send(f"Types: {', '.join(valid)}", ephemeral=True)
         db = Database()
-        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)",
-                         (ctx.guild.id, f"msg_{channel.id}_{rule_type.lower()}", message))
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id, f"msg_{channel.id}_{rule_type.lower()}", message))
         await db.close()
         await ctx.send(f"🍃 Custom `{rule_type}` message set for {channel.mention}.", ephemeral=True)
 
-       @automod.command(name="show")
+    @automod.command(name="show")
     async def am_show(self, ctx):
         db = Database()
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
@@ -835,7 +771,6 @@ class Moderation(commands.Cog):
         caps_pct = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_percent'", (ctx.guild.id,))
         ch = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
         await db.close()
-
         embed = discord.Embed(title="🍃 Automod Settings", color=Colors.SECURITY)
         embed.add_field(name="NSFW", value=f"{'On' if config['automod_nsfw'] else 'Off'} | Punish: {nsfw_punish['value'] if nsfw_punish else 'delete'} | Warn: {nsfw_warn['value'] if nsfw_warn else 'Default'}")
         embed.add_field(name="Spam", value=f"{'On' if config['automod_spam'] else 'Off'} | Threshold: {spam_th['value'] if spam_th else '5'} | Action: {spam_act['value'] if spam_act else 'delete'}")
@@ -848,4 +783,4 @@ class Moderation(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(Moderation(bot)) 
+    await bot.add_cog(Moderation(bot))

@@ -449,7 +449,7 @@ def invite_route():
 def login():
     state = secrets.token_urlsafe(16)
     session['oauth_state'] = state
-    params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT_URI, 'response_type': 'code', 'scope': 'identify guilds', 'state': state}
+    params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT_URI, 'response_type': 'code', 'scope': 'identify guilds guilds.members.read', 'state': state}
     return redirect(AUTH_URL + '?' + '&'.join([f"{k}={v}" for k,v in params.items()]))
 
 @app.route('/callback')
