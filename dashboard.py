@@ -14,8 +14,6 @@ API_ENDPOINT = "https://discord.com/api/v10"
 TOKEN_URL = "https://discord.com/api/oauth2/token"
 AUTH_URL = "https://discord.com/api/oauth2/authorize"
 
-ADMIN_EMAIL = "serynaswish13@gmail.com"
-ADMIN_PASSWORD = "Osakavschiyo"
 GIF_URL = "https://media.tenor.com/bikpOygQKYEAAAAd/rem-re-zero-starting-life-in-another-world.gif"
 
 def run_on_loop(coro):
@@ -54,7 +52,7 @@ BASE = r"""
         * { margin:0; padding:0; box-sizing:border-box; }
         body { background:var(--bg); color:var(--text); font-family:'Inter',system-ui,sans-serif; line-height:1.6; min-height:100vh; }
         .navbar { background:var(--card); border-bottom:1px solid var(--border); padding:1rem 2rem; display:flex; align-items:center; gap:1.5rem; flex-wrap:wrap; box-shadow:var(--shadow); position:sticky; top:0; z-index:100; }
-        .navbar .logo { font-size:1.4rem; font-weight:800; color:var(--accent); }
+        .navbar .logo { font-size:1.4rem; font-weight:800; color:var(--accent); text-decoration:none; display:flex; align-items:center; gap:0.3rem; }
         .navbar .logo span { color:var(--dark); }
         .navbar a { color:var(--muted); text-decoration:none; padding:0.5rem 1rem; border-radius:8px; font-weight:500; transition:var(--transition); }
         .navbar a:hover, .navbar a.active { background:var(--light); color:var(--accent); }
@@ -117,8 +115,7 @@ BASE = r"""
 </head>
 <body>
     <nav class="navbar">
-        <div class="logo">Wings<span>ForMyself</span></div>
-        <a href="/" class="{{ active_home }}">Home</a>
+        <a href="/" class="logo">🍃 Wings<span>ForMyself</span></a>
         <a href="/commands" class="{{ active_commands }}">Commands</a>
         <a href="/about" class="{{ active_about }}">About</a>
         <a href="/invite" class="{{ active_invite }}">Add to Server</a>
@@ -158,7 +155,6 @@ BASE = r"""
 
 def render(active, content, user=None):
     return render_template_string(BASE,
-        active_home="active" if active=="home" else "",
         active_commands="active" if active=="commands" else "",
         active_about="active" if active=="about" else "",
         active_invite="active" if active=="invite" else "",
@@ -167,9 +163,31 @@ def render(active, content, user=None):
         content=content, user=user, year=datetime.utcnow().year)
 
 # ═══════════════════════════════════════════════════════════════════
-#  LANDING PAGE
+#  HOME PAGE
 # ═══════════════════════════════════════════════════════════════════
-def landing_page():
+def home_page():
+    user = get_user()
+    if user:
+        bot = app.config['bot']
+        online = bot.is_ready()
+        uptime_sec = int(time.time() - bot.start_time) if hasattr(bot,'start_time') else 0
+        uptime = f"{uptime_sec//3600}h {(uptime_sec%3600)//60}m"
+        total_users = sum(g.member_count or 0 for g in bot.guilds)
+        content = f"""
+        <h1>Welcome back, {user['username']} 🍃</h1>
+        <p class="subtitle">Your bot overview</p>
+        <div class="grid-4">
+            <div class="stat-card"><div class="num"><span class="status-dot {'online' if online else 'offline'}"></span></div><div class="lbl">{'Online' if online else 'Offline'}</div></div>
+            <div class="stat-card"><div class="num">{uptime}</div><div class="lbl">Uptime</div></div>
+            <div class="stat-card"><div class="num">{len(bot.guilds)}</div><div class="lbl">Servers</div></div>
+            <div class="stat-card"><div class="num">{total_users}</div><div class="lbl">Users</div></div>
+        </div>
+        <div class="card" style="text-align:center;">
+            <p>Go to <a href="/dashboard" style="color:var(--accent);font-weight:600;">My Servers</a> to manage your servers.</p>
+        </div>
+        """
+        return render("home", content, user)
+    
     content = f"""
     <div class="landing">
         <h1>🍃 WingsForMyself</h1>
@@ -222,21 +240,43 @@ def invite_page():
 # ═══════════════════════════════════════════════════════════════════
 def user_dashboard(user):
     bot = app.config['bot']
+    headers = {"Authorization": f"Bearer {user['access_token']}"}
     try:
-        r = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers={"Authorization": f"Bearer {user['access_token']}"}, timeout=10)
-        guilds = r.json() if r.status_code == 200 else []
+        r = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers=headers, timeout=10)
+        user_guilds = r.json() if r.status_code == 200 else []
     except:
-        guilds = []
-    admin = [g for g in guilds if (g.get('permissions', 0) & 0x20) == 0x20]
-    bot_ids = [g.id for g in bot.guilds]
-    mutual = [g for g in admin if int(g['id']) in bot_ids]
+        user_guilds = []
 
-    html = ""
+    admin_guilds = []
+    for g in user_guilds:
+        perms = int(g.get('permissions', 0))
+        if (perms & 0x20) == 0x20:
+            admin_guilds.append(g)
+
+    bot_guild_ids = [g.id for g in bot.guilds]
+    mutual = [g for g in admin_guilds if int(g['id']) in bot_guild_ids]
+
+    guild_html = ""
     for g in mutual:
         icon = f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png" if g.get('icon') else ""
-        html += f'<div class="guild-row"><img src="{icon}" onerror="this.style.display=\'none\'"><div class="info"><h3>{g["name"]}</h3><p>{"Owner" if g.get("owner") else "Admin"}</p></div><a href="/manage/{g["id"]}" class="btn btn-outline btn-sm">Manage</a></div>'
+        owner_text = "Owner" if g.get('owner') else "Admin"
+        guild_html += f"""
+        <div class="guild-row">
+            <img src="{icon}" onerror="this.style.display='none'">
+            <div class="info"><h3>{g['name']}</h3><p>{owner_text}</p></div>
+            <a href="/manage/{g['id']}" class="btn btn-outline btn-sm">Manage</a>
+        </div>"""
 
-    return render("dashboard", f'<h1>My Servers</h1><div class="card"><div class="guild-list">{html if html else "<p>No eligible servers found. Make sure you are an admin and the bot is in the server.</p>"}</div></div>', user)
+    content = f"""
+    <h1>My Servers</h1>
+    <p class="subtitle">Servers where you can manage the bot</p>
+    <div class="card">
+        <div class="guild-list">
+            {guild_html if guild_html else '<p style="color:var(--muted);">No eligible servers found. You need to be an admin in a server where the bot is already added.</p>'}
+        </div>
+    </div>
+    """
+    return render("dashboard", content, user)
 
 # ═══════════════════════════════════════════════════════════════════
 #  SERVER MANAGEMENT
@@ -410,25 +450,11 @@ def customize():
     return render("customize", content, get_user())
 
 # ═══════════════════════════════════════════════════════════════════
-#  BOT REFERENCE (password protected)
-# ═══════════════════════════════════════════════════════════════════
-@app.route('/reference', methods=['GET','POST'])
-def reference():
-    if request.method == 'POST':
-        if request.form.get('email') == ADMIN_EMAIL and request.form.get('password') == ADMIN_PASSWORD:
-            session['ref_auth'] = True
-        else:
-            return "Wrong credentials.", 403
-    if not session.get('ref_auth'):
-        return '''<div class="card"><form method="POST"><label>Email:</label><input name="email" value="serynaswish13@gmail.com"><label>Password:</label><input name="password" type="password"><button class="btn btn-primary">Login</button></form></div>'''
-    return render("home", "<div class='card'><h1>🍃 Bot Reference</h1><p>All commands, environment variables, and file structure are documented in the <strong>BOT_REFERENCE.md</strong> file in the GitHub repository.</p><p>Ask @l_tters for access.</p></div>", get_user())
-
-# ═══════════════════════════════════════════════════════════════════
 #  ROUTES
 # ═══════════════════════════════════════════════════════════════════
 @app.route('/')
 def index():
-    return landing_page()
+    return home_page()
 
 @app.route('/commands')
 def commands_route():
@@ -455,7 +481,7 @@ def callback():
         return "Invalid state", 400
     code = request.args.get('code')
     if not code:
-        return "No authorization code received.", 400
+        return "No authorization code.", 400
     try:
         r = requests.post(TOKEN_URL, data={
             'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET,
@@ -465,12 +491,12 @@ def callback():
         r.raise_for_status()
         token = r.json().get('access_token')
         if not token:
-            return f"Discord returned: {r.json()}", 500
+            return f"Discord error: {r.json()}", 500
         user_resp = requests.get(f"{API_ENDPOINT}/users/@me", headers={"Authorization": f"Bearer {token}"}, timeout=15)
         user_resp.raise_for_status()
         user_data = user_resp.json()
-        avatar_url = f"https://cdn.discordapp.com/avatars/{user_data['id']}/{user_data['avatar']}.png" if user_data.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png"
-        session['user'] = {'id': user_data['id'], 'username': user_data['username'], 'avatar_url': avatar_url, 'access_token': token}
+        avatar = f"https://cdn.discordapp.com/avatars/{user_data['id']}/{user_data['avatar']}.png" if user_data.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png"
+        session['user'] = {'id': user_data['id'], 'username': user_data['username'], 'avatar_url': avatar, 'access_token': token}
         return redirect('/dashboard')
     except Exception as e:
         return f"Login error: {str(e)}", 500
@@ -503,8 +529,7 @@ def manage_route(guild_id):
                 elif action == 'level_channel': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_channel) VALUES (?,?)", (guild_id, int(request.form.get('level_channel',0))))
                 elif action == 'level_message': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
                 elif action == 'dm': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
-                elif action in ('nsfw','spam','caps','links','invites','blacklist'):
-                    await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
+                elif action in ('nsfw','spam','caps','links','invites','blacklist'): await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
                 elif action == 'spam_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
                 elif action == 'spam_action': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
                 elif action == 'caps_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))

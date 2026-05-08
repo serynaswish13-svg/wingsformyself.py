@@ -2,12 +2,9 @@ import discord
 from discord.ext import commands
 from discord.ui import Select, View, Button, Modal, TextInput
 from systems.database import Database
-from utils.embeds import EmbedBuilder
-from utils.checks import has_fake_permission
 from config import Colors
 from datetime import datetime
-import json
-import aiohttp
+import json, aiohttp
 
 class WebhookManager(commands.Cog):
     def __init__(self, bot):
@@ -17,13 +14,12 @@ class WebhookManager(commands.Cog):
     @commands.has_permissions(manage_webhooks=True)
     @commands.bot_has_permissions(manage_webhooks=True)
     async def webhook_panel(self, ctx):
-        embed = discord.Embed(title="Webhook Manager", description="Select an action.", color=Colors.WEBHOOK)
+        embed = discord.Embed(title="🍃 Webhook Manager", description="Select an action.", color=Colors.WEBHOOK)
         view = WebhookMainView(ctx)
         await ctx.send(embed=embed, view=view, ephemeral=True)
 
     @commands.hybrid_command(name="whcreate")
     @commands.has_permissions(manage_webhooks=True)
-    @commands.bot_has_permissions(manage_webhooks=True)
     async def whcreate(self, ctx, name: str, channel: discord.TextChannel = None):
         target = channel or ctx.channel
         try:
@@ -48,7 +44,6 @@ class WebhookManager(commands.Cog):
 
     @commands.hybrid_command(name="whdelete")
     @commands.has_permissions(manage_webhooks=True)
-    @commands.bot_has_permissions(manage_webhooks=True)
     async def whdelete(self, ctx, *, name_or_id: str):
         webhooks = await ctx.guild.webhooks()
         wh = next((w for w in webhooks if w.name.lower() == name_or_id.lower() or str(w.id) == name_or_id), None)
@@ -65,7 +60,7 @@ class WebhookManager(commands.Cog):
         webhooks = await ctx.guild.webhooks()
         if not webhooks:
             return await ctx.send("No webhooks.", ephemeral=True)
-        embed = discord.Embed(title="Webhooks", color=Colors.WEBHOOK)
+        embed = discord.Embed(title="🍃 Webhooks", color=Colors.WEBHOOK)
         for wh in webhooks:
             embed.add_field(name=wh.name, value=f"<#{wh.channel_id}>", inline=False)
         await ctx.send(embed=embed, ephemeral=True)
@@ -108,14 +103,17 @@ class WebhookMainView(View):
         webhooks = await self.ctx.guild.webhooks()
         if not webhooks:
             return await interaction.response.send_message("No webhooks.", ephemeral=True)
-        embed = discord.Embed(title="Webhooks", color=Colors.WEBHOOK)
+        embed = discord.Embed(title="🍃 Webhooks", color=Colors.WEBHOOK)
         for wh in webhooks:
             embed.add_field(name=wh.name, value=f"<#{wh.channel_id}>", inline=False)
         await interaction.response.edit_message(embed=embed, view=None)
 
     @discord.ui.button(label="Embed Creator", style=discord.ButtonStyle.green)
     async def embed_btn(self, interaction, button):
-        await interaction.response.send_modal(EmbedCreatorModal(self.ctx))
+        webhooks = await self.ctx.guild.webhooks()
+        if not webhooks:
+            return await interaction.response.send_message("No webhooks to send embed.", ephemeral=True)
+        await interaction.response.send_modal(EmbedCreatorModal(self.ctx, webhooks))
 
 class WebhookCreateModal(Modal, title="Create Webhook"):
     name = TextInput(label="Name", required=True)
@@ -150,22 +148,24 @@ class WebhookCreateModal(Modal, title="Create Webhook"):
 class WebhookSelectView(View):
     def __init__(self, ctx, webhooks):
         super().__init__(timeout=120)
-        self.add_item(WebhookSelect([discord.SelectOption(label=w.name, value=str(i)) for i, w in enumerate(webhooks)], webhooks))
         self.ctx = ctx
+        self.add_item(WebhookSelect([discord.SelectOption(label=w.name, value=str(i)) for i, w in enumerate(webhooks)], webhooks, ctx))
 
 class WebhookSelect(Select):
-    def __init__(self, options, webhooks):
+    def __init__(self, options, webhooks, ctx):
         super().__init__(placeholder="Pick a webhook...", options=options[:25])
         self.webhooks = webhooks
+        self.ctx = ctx
     async def callback(self, interaction):
         wh = self.webhooks[int(self.values[0])]
-        await interaction.response.send_modal(WebhookSendModal(self.view.ctx, wh))
+        await interaction.response.send_modal(WebhookSendModal(self.ctx, wh))
 
 class WebhookSendModal(Modal, title="Send"):
     content = TextInput(label="Message", style=discord.TextStyle.paragraph, required=True)
     def __init__(self, ctx, webhook):
         super().__init__()
-        self.ctx, self.wh = ctx, webhook
+        self.ctx = ctx
+        self.wh = webhook
     async def on_submit(self, interaction):
         try:
             await self.wh.send(content=self.content.value, username=self.wh.name, avatar_url=self.wh.avatar.url if self.wh.avatar else None)
@@ -176,13 +176,14 @@ class WebhookSendModal(Modal, title="Send"):
 class WebhookManageView(View):
     def __init__(self, ctx, webhooks):
         super().__init__(timeout=120)
-        self.add_item(ManageSelect([discord.SelectOption(label=w.name, value=str(i)) for i, w in enumerate(webhooks)], webhooks, ctx))
         self.ctx = ctx
+        self.add_item(ManageSelect([discord.SelectOption(label=w.name, value=str(i)) for i, w in enumerate(webhooks)], webhooks, ctx))
 
 class ManageSelect(Select):
     def __init__(self, options, webhooks, ctx):
         super().__init__(placeholder="Choose webhook...", options=options[:25])
-        self.webhooks, self.ctx = webhooks, ctx
+        self.webhooks = webhooks
+        self.ctx = ctx
     async def callback(self, interaction):
         wh = self.webhooks[int(self.values[0])]
         await interaction.response.edit_message(content=f"Managing `{wh.name}`", view=ManageActionView(self.ctx, wh))
@@ -190,7 +191,8 @@ class ManageSelect(Select):
 class ManageActionView(View):
     def __init__(self, ctx, webhook):
         super().__init__(timeout=120)
-        self.ctx, self.wh = ctx, webhook
+        self.ctx = ctx
+        self.wh = webhook
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.red)
     async def delete(self, interaction, button):
         try:
@@ -212,50 +214,62 @@ class EditNameModal(Modal, title="Rename"):
         except:
             await interaction.response.send_message("Failed.", ephemeral=True)
 
-# ========== EMBED CREATOR ==========
+# ========== EMBED CREATOR (FIXED) ==========
 
 class EmbedCreatorModal(Modal, title="Embed Creator"):
-    title = TextInput(label="Title", required=False)
+    title_input = TextInput(label="Title", required=False)
     description = TextInput(label="Description", style=discord.TextStyle.paragraph, required=False)
-    color = TextInput(label="Color (hex, e.g. #5865F2)", required=False, default="#5865F2")
+    color = TextInput(label="Color (hex)", required=False, default="#2d8a4e", placeholder="#2d8a4e")
     image = TextInput(label="Image URL", required=False)
     footer = TextInput(label="Footer text", required=False)
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, webhooks):
         super().__init__()
         self.ctx = ctx
+        self.webhooks = webhooks
 
     async def on_submit(self, interaction):
-        embed = discord.Embed(
-            title=self.title.value or None,
-            description=self.description.value or None,
-            color=int(self.color.value.lstrip('#'), 16) if self.color.value else Colors.PRIMARY
-        )
-        if self.image.value:
-            embed.set_image(url=self.image.value)
-        if self.footer.value:
-            embed.set_footer(text=self.footer.value)
-        # Send preview to user
-        await interaction.response.send_message("Preview:", embed=embed, ephemeral=True)
-        # Choose a webhook to send through
-        webhooks = await self.ctx.guild.webhooks()
-        if not webhooks:
-            return await interaction.followup.send("No webhooks available to send.", ephemeral=True)
-        view = View(timeout=60)
-        view.add_item(EmbedSendSelect(self.ctx, embed, webhooks))
-        await interaction.followup.send("Send this embed via which webhook?", view=view, ephemeral=True)
+        try:
+            embed = discord.Embed(
+                title=self.title_input.value or None,
+                description=self.description.value or None,
+                color=int(self.color.value.lstrip('#'), 16) if self.color.value else Colors.PRIMARY
+            )
+            if self.image.value:
+                embed.set_image(url=self.image.value)
+            if self.footer.value:
+                embed.set_footer(text=self.footer.value)
+
+            await interaction.response.send_message("Preview:", embed=embed, ephemeral=True)
+
+            if len(self.webhooks) == 1:
+                wh = self.webhooks[0]
+                try:
+                    await wh.send(embed=embed, username=wh.name, avatar_url=wh.avatar.url if wh.avatar else None)
+                    await interaction.followup.send(f"Sent via `{wh.name}`.", ephemeral=True)
+                except Exception as e:
+                    await interaction.followup.send(f"Failed: {e}", ephemeral=True)
+            else:
+                view = View(timeout=60)
+                view.add_item(EmbedSendSelect(self.ctx, embed, self.webhooks))
+                await interaction.followup.send("Send via which webhook?", view=view, ephemeral=True)
+
+        except Exception as e:
+            await interaction.response.send_message(f"Error: {e}", ephemeral=True)
 
 class EmbedSendSelect(Select):
     def __init__(self, ctx, embed, webhooks):
         options = [discord.SelectOption(label=w.name, value=str(i)) for i, w in enumerate(webhooks)]
         super().__init__(placeholder="Choose a webhook...", options=options[:25])
-        self.ctx, self.embed, self.webhooks = ctx, embed, webhooks
+        self.ctx = ctx
+        self.embed = embed
+        self.webhooks = webhooks
 
     async def callback(self, interaction):
         wh = self.webhooks[int(self.values[0])]
         try:
             await wh.send(embed=self.embed, username=wh.name, avatar_url=wh.avatar.url if wh.avatar else None)
-            await interaction.response.edit_message(content=f"Embed sent via `{wh.name}`.", view=None)
+            await interaction.response.edit_message(content=f"Sent via `{wh.name}`.", view=None)
         except Exception as e:
             await interaction.response.edit_message(content=f"Failed: {e}", view=None)
 
