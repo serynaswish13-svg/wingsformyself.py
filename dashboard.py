@@ -26,9 +26,6 @@ def run_on_loop(coro):
 def get_user():
     return session.get('user')
 
-def is_owner():
-    return session.get('is_owner', False)
-
 # ═══════════════════════════════════════════════════════════════════
 #  BASE TEMPLATE
 # ═══════════════════════════════════════════════════════════════════
@@ -242,7 +239,7 @@ def user_dashboard(user):
     return render("dashboard", f'<h1>My Servers</h1><div class="card"><div class="guild-list">{html if html else "<p>No eligible servers found. Make sure you are an admin and the bot is in the server.</p>"}</div></div>', user)
 
 # ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT (full tabs)
+#  SERVER MANAGEMENT
 # ═══════════════════════════════════════════════════════════════════
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
@@ -449,20 +446,34 @@ def invite_route():
 def login():
     state = secrets.token_urlsafe(16)
     session['oauth_state'] = state
-    params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT_URI, 'response_type': 'code', 'scope': 'identify guilds guilds.members.read', 'state': state}
+    params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT_URI, 'response_type': 'code', 'scope': 'identify guilds', 'state': state}
     return redirect(AUTH_URL + '?' + '&'.join([f"{k}={v}" for k,v in params.items()]))
 
 @app.route('/callback')
 def callback():
     if request.args.get('state') != session.pop('oauth_state', None):
         return "Invalid state", 400
-    r = requests.post(TOKEN_URL, data={'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET, 'grant_type': 'authorization_code', 'code': request.args['code'], 'redirect_uri': REDIRECT_URI}, headers={'Content-Type': 'application/x-www-form-urlencoded'})
-    token = r.json().get('access_token')
-    if not token:
-        return "OAuth failed. Check your CLIENT_ID, CLIENT_SECRET, and REDIRECT_URI environment variables.", 500
-    user = requests.get(f"{API_ENDPOINT}/users/@me", headers={"Authorization": f"Bearer {token}"}).json()
-    session['user'] = {'id': user['id'], 'username': user['username'], 'avatar_url': f"https://cdn.discordapp.com/avatars/{user['id']}/{user['avatar']}.png" if user.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png", 'access_token': token}
-    return redirect('/dashboard')
+    code = request.args.get('code')
+    if not code:
+        return "No authorization code received.", 400
+    try:
+        r = requests.post(TOKEN_URL, data={
+            'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET,
+            'grant_type': 'authorization_code', 'code': code,
+            'redirect_uri': REDIRECT_URI
+        }, headers={'Content-Type': 'application/x-www-form-urlencoded'}, timeout=15)
+        r.raise_for_status()
+        token = r.json().get('access_token')
+        if not token:
+            return f"Discord returned: {r.json()}", 500
+        user_resp = requests.get(f"{API_ENDPOINT}/users/@me", headers={"Authorization": f"Bearer {token}"}, timeout=15)
+        user_resp.raise_for_status()
+        user_data = user_resp.json()
+        avatar_url = f"https://cdn.discordapp.com/avatars/{user_data['id']}/{user_data['avatar']}.png" if user_data.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png"
+        session['user'] = {'id': user_data['id'], 'username': user_data['username'], 'avatar_url': avatar_url, 'access_token': token}
+        return redirect('/dashboard')
+    except Exception as e:
+        return f"Login error: {str(e)}", 500
 
 @app.route('/logout')
 def logout():
@@ -485,51 +496,29 @@ def manage_route(guild_id):
         try:
             async def apply():
                 db = Database()
-                if action == 'prefix':
-                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,prefix) VALUES (?,?)", (guild_id, request.form.get('prefix',',,')))
-                elif action == 'leveling':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,enabled) VALUES (?,?)", (guild_id, 1 if request.form.get('leveling')=='on' else 0))
-                elif action == 'xp_per':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_per_message) VALUES (?,?)", (guild_id, int(request.form.get('xp_per',15))))
-                elif action == 'cooldown':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_cooldown) VALUES (?,?)", (guild_id, int(request.form.get('cooldown',60))))
-                elif action == 'level_channel':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_channel) VALUES (?,?)", (guild_id, int(request.form.get('level_channel',0))))
-                elif action == 'level_message':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
-                elif action == 'dm':
-                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
+                if action == 'prefix': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,prefix) VALUES (?,?)", (guild_id, request.form.get('prefix',',,')))
+                elif action == 'leveling': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,enabled) VALUES (?,?)", (guild_id, 1 if request.form.get('leveling')=='on' else 0))
+                elif action == 'xp_per': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_per_message) VALUES (?,?)", (guild_id, int(request.form.get('xp_per',15))))
+                elif action == 'cooldown': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_cooldown) VALUES (?,?)", (guild_id, int(request.form.get('cooldown',60))))
+                elif action == 'level_channel': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_channel) VALUES (?,?)", (guild_id, int(request.form.get('level_channel',0))))
+                elif action == 'level_message': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
+                elif action == 'dm': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
                 elif action in ('nsfw','spam','caps','links','invites','blacklist'):
-                    col = f"automod_{action}"
-                    await db.execute(f"UPDATE guild_config SET {col}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
-                elif action == 'spam_threshold':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
-                elif action == 'spam_action':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
-                elif action == 'caps_threshold':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))
-                elif action == 'automod_channels':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'automod_channels',request.form.get('automod_channels','')))
-                elif action == 'vc_creator':
-                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,creator_channel_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_creator',0))))
-                elif action == 'vc_category':
-                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,category_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_category',0))))
-                elif action == 'vc_timeout':
-                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,inactive_timeout) VALUES (?,?)", (guild_id,int(request.form.get('vc_timeout',300))))
-                elif action == 'welcome_channel':
-                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_channel) VALUES (?,?)", (guild_id,int(request.form.get('welcome_channel',0))))
-                elif action == 'goodbye_channel':
-                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_channel) VALUES (?,?)", (guild_id,int(request.form.get('goodbye_channel',0))))
-                elif action == 'vanity_enabled':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_enabled','1' if request.form.get('vanity_enabled')=='on' else '0'))
-                elif action == 'vanity_code':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_code',request.form.get('vanity_code','')))
-                elif action == 'vanity_role':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_role',request.form.get('vanity_role','0')))
-                elif action == 'vanity_channel':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_channel',request.form.get('vanity_channel','0')))
-                elif action == 'vanity_strict':
-                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_strict','1' if request.form.get('vanity_strict')=='on' else '0'))
+                    await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
+                elif action == 'spam_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
+                elif action == 'spam_action': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
+                elif action == 'caps_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))
+                elif action == 'automod_channels': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'automod_channels',request.form.get('automod_channels','')))
+                elif action == 'vc_creator': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,creator_channel_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_creator',0))))
+                elif action == 'vc_category': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,category_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_category',0))))
+                elif action == 'vc_timeout': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,inactive_timeout) VALUES (?,?)", (guild_id,int(request.form.get('vc_timeout',300))))
+                elif action == 'welcome_channel': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_channel) VALUES (?,?)", (guild_id,int(request.form.get('welcome_channel',0))))
+                elif action == 'goodbye_channel': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_channel) VALUES (?,?)", (guild_id,int(request.form.get('goodbye_channel',0))))
+                elif action == 'vanity_enabled': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_enabled','1' if request.form.get('vanity_enabled')=='on' else '0'))
+                elif action == 'vanity_code': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_code',request.form.get('vanity_code','')))
+                elif action == 'vanity_role': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_role',request.form.get('vanity_role','0')))
+                elif action == 'vanity_channel': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_channel',request.form.get('vanity_channel','0')))
+                elif action == 'vanity_strict': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_strict','1' if request.form.get('vanity_strict')=='on' else '0'))
                 elif action == 'send_embed':
                     embed = discord.Embed(title=request.form.get('embed_title') or None, description=request.form.get('embed_desc') or None, color=int(request.form.get('embed_color','#2d8a4e').lstrip('#'),16))
                     if request.form.get('embed_image'): embed.set_image(url=request.form.get('embed_image'))
