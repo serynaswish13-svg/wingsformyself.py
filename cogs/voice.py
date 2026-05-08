@@ -215,7 +215,7 @@ class Voice(commands.Cog):
             await asyncio.sleep(30)
 
         @commands.Cog.listener()
-    async def on_voice_state_update(self, member, before, after):
+        async def on_voice_state_update(self, member, before, after):
         if not after.channel: return
         db = Database()
         cfg = await db.fetch("SELECT * FROM vc_config WHERE guild_id=?", (member.guild.id,))

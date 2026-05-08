@@ -847,4 +847,4 @@ class Moderation(commands.Cog):
         await ctx.send(embed=embed, ephemeral=True)
 
         async def setup(bot):
-    await bot.add_cog(Moderation(bot))
+            await bot.add_cog(Moderation(bot))
