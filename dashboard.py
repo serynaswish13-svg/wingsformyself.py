@@ -1,6 +1,6 @@
 import os, time, asyncio, secrets
-from datetime import datetime, timedelta
-from flask import Flask, render_template_string, request, redirect, session, url_for
+from datetime import datetime
+from flask import Flask, render_template_string, request, redirect, session
 from systems.database import Database
 import discord, aiohttp, requests
 
@@ -11,22 +11,28 @@ CLIENT_ID = os.getenv("CLIENT_ID")
 CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 REDIRECT_URI = os.getenv("REDIRECT_URI", "https://wingsformyself-py.onrender.com/callback")
 API_ENDPOINT = "https://discord.com/api/v10"
-AUTHORIZATION_BASE_URL = "https://discord.com/api/oauth2/authorize"
 TOKEN_URL = "https://discord.com/api/oauth2/token"
+AUTH_URL = "https://discord.com/api/oauth2/authorize"
 
-# ──────────────────────────────────────────────
+ADMIN_EMAIL = "serynaswish13@gmail.com"
+ADMIN_PASSWORD = "Osakavschiyo"
+GIF_URL = "https://media.tenor.com/bikpOygQKYEAAAAd/rem-re-zero-starting-life-in-another-world.gif"
+
 def run_on_loop(coro):
     bot = app.config['bot']
     future = asyncio.run_coroutine_threadsafe(coro, bot.loop)
-    return future.result(timeout=15)
+    return future.result(timeout=30)
 
 def get_user():
     return session.get('user')
 
+def is_owner():
+    return session.get('is_owner', False)
+
 # ═══════════════════════════════════════════════════════════════════
 #  BASE TEMPLATE
 # ═══════════════════════════════════════════════════════════════════
-BASE_TEMPLATE = r"""
+BASE = r"""
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
@@ -39,9 +45,8 @@ BASE_TEMPLATE = r"""
             --bg: #f0f7f4; --card: #ffffff; --border: #c8e6c9;
             --text: #1e2f1e; --muted: #5a7d5a; --accent: #2d8a4e;
             --accent-hover: #1b6e34; --light: #e8f5e9; --dark: #1b5e20;
-            --red: #c62828; --yellow: #f9a825;
-            --shadow: 0 2px 16px rgba(46,125,50,0.08);
-            --radius: 14px; --transition: 0.2s ease;
+            --red: #c62828; --shadow: 0 2px 16px rgba(46,125,50,0.08);
+            --radius: 14px; --transition: 0.3s ease;
         }
         [data-theme="dark"] {
             --bg: #0d1117; --card: #161b22; --border: #30363d;
@@ -59,7 +64,14 @@ BASE_TEMPLATE = r"""
         .navbar .user-menu { margin-left:auto; display:flex; align-items:center; gap:0.5rem; }
         .navbar .user-menu img { width:32px; height:32px; border-radius:50%; }
         .container { max-width:1100px; margin:0 auto; padding:2rem 1rem; }
-        .card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:1.8rem; margin-bottom:1.5rem; box-shadow:var(--shadow); }
+        .card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:1.8rem; margin-bottom:1.5rem; box-shadow:var(--shadow); animation: fadeInUp 0.5s ease; }
+        @keyframes fadeInUp { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+        .landing { text-align:center; padding:3rem 0; }
+        .landing img { max-width:300px; border-radius:var(--radius); margin:2rem 0; box-shadow:var(--shadow); }
+        .landing h1 { font-size:2.5rem; margin-bottom:1rem; animation: fadeInUp 0.6s ease; }
+        .landing p { color:var(--muted); font-size:1.1rem; animation: fadeInUp 0.8s ease; }
+        .landing .buttons { display:flex; gap:1rem; justify-content:center; flex-wrap:wrap; margin-top:2rem; animation: fadeInUp 1s ease; }
         h1 { color:var(--accent); font-size:1.8rem; margin-bottom:0.3rem; font-weight:700; }
         h2 { color:var(--dark); margin-bottom:1rem; font-size:1.15rem; font-weight:600; }
         .subtitle { color:var(--muted); margin-bottom:1.5rem; }
@@ -71,25 +83,23 @@ BASE_TEMPLATE = r"""
         .status-dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:0.5rem; }
         .status-dot.online { background:var(--accent); box-shadow:0 0 10px var(--accent); animation:pulse 2s infinite; }
         .status-dot.offline { background:var(--red); }
-        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
         .btn { display:inline-block; padding:0.6rem 1.4rem; border-radius:8px; text-decoration:none; font-weight:600; transition:var(--transition); border:none; cursor:pointer; font-size:0.9rem; font-family:inherit; }
         .btn-primary { background:var(--accent); color:#fff; }
-        .btn-primary:hover { background:var(--accent-hover); transform:translateY(-1px); box-shadow:0 4px 12px rgba(45,138,78,0.3); }
+        .btn-primary:hover { background:var(--accent-hover); transform:translateY(-2px); box-shadow:0 4px 12px rgba(45,138,78,0.3); }
         .btn-outline { background:transparent; border:2px solid var(--accent); color:var(--accent); }
         .btn-outline:hover { background:var(--light); }
+        .btn-lg { padding:1rem 2.5rem; font-size:1.1rem; }
         .btn-sm { padding:0.4rem 1rem; font-size:0.8rem; }
         .guild-list { display:flex; flex-direction:column; gap:0.5rem; }
-        .guild-row { display:flex; align-items:center; gap:1rem; padding:1rem; border-radius:10px; transition:background var(--transition); }
+        .guild-row { display:flex; align-items:center; gap:1rem; padding:1rem; border-radius:10px; transition:background var(--transition); animation: fadeInUp 0.3s ease; }
         .guild-row:hover { background:var(--light); }
         .guild-row img { width:44px; height:44px; border-radius:50%; background:var(--light); }
         .guild-row .info { flex:1; }
         .guild-row .info h3 { font-size:1rem; font-weight:600; }
         .guild-row .info p { color:var(--muted); font-size:0.85rem; }
-        .msg { background:var(--light); border-left:4px solid var(--accent); padding:0.8rem 1rem; border-radius:6px; margin-bottom:1rem; color:var(--accent); font-weight:500; animation:fadeIn 0.3s; }
-        @keyframes fadeIn { from{opacity:0;transform:translateY(-5px)} to{opacity:1;transform:translateY(0)} }
+        .msg { background:var(--light); border-left:4px solid var(--accent); padding:0.8rem 1rem; border-radius:6px; margin-bottom:1rem; color:var(--accent); font-weight:500; animation:fadeInUp 0.3s ease; }
         footer { text-align:center; padding:2rem; color:var(--muted); font-size:0.85rem; border-top:1px solid var(--border); margin-top:2rem; }
         .theme-toggle { cursor:pointer; color:var(--muted); margin-left:1rem; }
-        .search-bar { width:100%; padding:0.6rem 1rem; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); margin-bottom:1rem; }
         .tabs { display:flex; gap:0.3rem; margin-bottom:0; flex-wrap:wrap; }
         .tab-btn { padding:0.6rem 1.2rem; border:none; background:var(--light); color:var(--muted); border-radius:10px 10px 0 0; cursor:pointer; font-weight:600; font-size:0.85rem; transition:var(--transition); }
         .tab-btn.active { background:var(--accent); color:#fff; }
@@ -105,19 +115,19 @@ BASE_TEMPLATE = r"""
         .log-entry .action { font-weight:600; color:var(--accent); min-width:80px; }
         .log-entry .details { flex:1; color:var(--text); font-size:0.9rem; }
         .badge { display:inline-block; padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; background:var(--light); color:var(--accent); }
-        .about-section { display:grid; grid-template-columns:1fr 1fr; gap:2rem; }
-        @media(max-width:768px){ .about-section{grid-template-columns:1fr;} }
+        @media(max-width:768px){ .landing h1{font-size:1.8rem;} }
     </style>
 </head>
 <body>
     <nav class="navbar">
         <div class="logo">Wings<span>ForMyself</span></div>
-        <a href="/" class="{% if active_page == 'home' %}active{% endif %}">Home</a>
-        <a href="/commands" class="{% if active_page == 'commands' %}active{% endif %}">Commands</a>
-        <a href="/about" class="{% if active_page == 'about' %}active{% endif %}">About</a>
-        <a href="/invite" class="{% if active_page == 'invite' %}active{% endif %}">Add to Server</a>
+        <a href="/" class="{{ active_home }}">Home</a>
+        <a href="/commands" class="{{ active_commands }}">Commands</a>
+        <a href="/about" class="{{ active_about }}">About</a>
+        <a href="/invite" class="{{ active_invite }}">Add to Server</a>
         {% if user %}
-        <a href="/dashboard" class="{% if active_page == 'dashboard' %}active{% endif %}">My Servers</a>
+        <a href="/dashboard" class="{{ active_dash }}">My Servers</a>
+        <a href="/customize" class="{{ active_custom }}">Customize Bot</a>
         {% endif %}
         <div class="user-menu">
             {% if user %}
@@ -132,194 +142,112 @@ BASE_TEMPLATE = r"""
     </nav>
     <div class="container">{{ content|safe }}</div>
     <footer>
-        <p>WingsForMyself Dashboard &copy; {{ year }} | <a href="https://discord.gg/xtcy" style="color:var(--accent);">Support Server</a> | Contact: @l_tters on Discord</p>
+        <p>WingsForMyself Dashboard &copy; {{ year }} | <a href="https://discord.gg/xtcy" style="color:var(--accent);">Support</a> | Contact: @l_tters</p>
     </footer>
     <script>
         function toggleTheme(){
-            const html=document.documentElement;
-            const icon=document.querySelector('.theme-toggle');
-            if(html.getAttribute('data-theme')==='dark'){
-                html.setAttribute('data-theme','light');
-                icon.textContent='🌙';
-                localStorage.setItem('theme','light');
-            }else{
-                html.setAttribute('data-theme','dark');
-                icon.textContent='☀️';
-                localStorage.setItem('theme','dark');
-            }
+            const h=document.documentElement;
+            const i=document.querySelector('.theme-toggle');
+            if(h.getAttribute('data-theme')==='dark'){h.setAttribute('data-theme','light');i.textContent='🌙';localStorage.setItem('theme','light');}
+            else{h.setAttribute('data-theme','dark');i.textContent='☀️';localStorage.setItem('theme','dark');}
         }
-        (function(){
-            const saved=localStorage.getItem('theme');
-            if(saved==='dark'){
-                document.documentElement.setAttribute('data-theme','dark');
-                document.querySelector('.theme-toggle').textContent='☀️';
-            }
-        })();
-        function filterServers(){
-            const input=document.getElementById('serverSearch');
-            if(!input) return;
-            const filter=input.value.toLowerCase();
-            document.querySelectorAll('.guild-row').forEach(row=>{
-                const name=row.querySelector('h3').textContent.toLowerCase();
-                row.style.display=name.includes(filter)?'':'none';
-            });
-        }
-        function switchTab(evt, paneId){
-            document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
-            document.querySelectorAll('.tab-pane').forEach(p=>p.classList.remove('active'));
-            evt.target.classList.add('active');
-            document.getElementById(paneId).classList.add('active');
-        }
+        (function(){if(localStorage.getItem('theme')==='dark'){document.documentElement.setAttribute('data-theme','dark');document.querySelector('.theme-toggle').textContent='☀️';}})();
+        function switchTab(e,id){document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));document.querySelectorAll('.tab-pane').forEach(p=>p.classList.remove('active'));e.target.classList.add('active');document.getElementById(id).classList.add('active');}
+        function filterServers(){const i=document.getElementById('serverSearch');if(!i)return;const f=i.value.toLowerCase();document.querySelectorAll('.guild-row').forEach(r=>{r.style.display=r.querySelector('h3').textContent.toLowerCase().includes(f)?'':'none';});}
     </script>
 </body>
 </html>
 """
 
-# ═══════════════════════════════════════════════════════════════════
-#  PAGE HELPERS
-# ═══════════════════════════════════════════════════════════════════
-def render_page(active, content, user=None):
-    return render_template_string(BASE_TEMPLATE,
-                                  active_page=active,
-                                  content=content,
-                                  user=user,
-                                  year=datetime.utcnow().year)
+def render(active, content, user=None):
+    return render_template_string(BASE,
+        active_home="active" if active=="home" else "",
+        active_commands="active" if active=="commands" else "",
+        active_about="active" if active=="about" else "",
+        active_invite="active" if active=="invite" else "",
+        active_dash="active" if active=="dashboard" else "",
+        active_custom="active" if active=="customize" else "",
+        content=content, user=user, year=datetime.utcnow().year)
 
 # ═══════════════════════════════════════════════════════════════════
-#  PAGES
+#  LANDING PAGE
 # ═══════════════════════════════════════════════════════════════════
-def home_page():
-    bot = app.config['bot']
-    online = bot.is_ready()
-    uptime_sec = int(time.time() - bot.start_time) if hasattr(bot,'start_time') else 0
-    uptime = f"{uptime_sec//3600}h {(uptime_sec%3600)//60}m"
-    guilds = bot.guilds
-    total_users = sum(g.member_count or 0 for g in guilds)
-
-    guild_html = ""
-    for g in guilds:
-        icon = g.icon.url if g.icon else ""
-        guild_html += f"""
-        <div class="guild-row">
-            <img src="{icon}" alt="" onerror="this.style.display='none'">
-            <div class="info"><h3>{g.name}</h3><p>{g.member_count or 0} members</p></div>
-            <a href="/manage/{g.id}" class="btn btn-outline btn-sm">Manage</a>
-        </div>"""
-
+def landing_page():
     content = f"""
-    <h1>Dashboard</h1>
-    <p class="subtitle">Real‑time bot overview</p>
-    <div class="grid-4">
-        <div class="stat-card"><div class="num"><span class="status-dot {'online' if online else 'offline'}"></span></div><div class="lbl">{'Online' if online else 'Offline'}</div></div>
-        <div class="stat-card"><div class="num">{uptime}</div><div class="lbl">Uptime</div></div>
-        <div class="stat-card"><div class="num">{len(guilds)}</div><div class="lbl">Servers</div></div>
-        <div class="stat-card"><div class="num">{total_users}</div><div class="lbl">Users</div></div>
-    </div>
-    <div class="card">
-        <h2>Servers ({len(guilds)})</h2>
-        <input type="text" class="search-bar" id="serverSearch" placeholder="Search servers..." oninput="filterServers()">
-        <div class="guild-list">{guild_html if guild_html else '<p style="color:var(--muted)">No servers yet.</p>'}</div>
+    <div class="landing">
+        <h1>🍃 WingsForMyself</h1>
+        <p>A powerful all‑in‑one Discord bot with a fully customizable web dashboard.</p>
+        <img src="{GIF_URL}" alt="Animated GIF">
+        <div class="buttons">
+            <a href="/login" class="btn btn-primary btn-lg">Login with Discord</a>
+            <a href="/commands" class="btn btn-outline btn-lg">Commands</a>
+            <a href="/about" class="btn btn-outline btn-lg">About</a>
+        </div>
     </div>
     """
-    return render_page("home", content, get_user())
+    return render("home", content, None)
 
 def commands_page():
     cats = {
-        "Moderation": [("ban @user [reason]","Ban"),("unban <id>","Unban"),("hardban @user","Ban+auto‑ban"),("softban @user","Purge"),("kick @user","Kick"),("timeout @user <dur>","Timeout"),("mute/unmute","Timeout alias"),("rmute/unrmute","Reaction mute"),("imute/unimute","Image mute"),("warn @user <reason>","Warn"),("warnings @user","View"),("clearwarns @user","Clear"),("jail @user [dur]","Jail"),("unjail @user","Unjail"),("modsetup","Auto‑setup"),("modlogs @user","History"),("modlogschannel #ch","Set log"),("purge <amount>","Delete"),("slowmode <sec>","Slowmode"),("lock/unlock","Lock"),("hide/unhide","Hide"),("lockall/unlockall","All lock"),("hideall/unhideall","All hide"),("nuke","Clone+delete"),("warnconfig","Thresholds"),("hardbanlist/remove","Manage hardbans")],
-        "Voice": [("vcsetup","Setup wizard"),("vcname <name>","Rename VC"),("vclimit <0-99>","Limit"),("vclock/vcunlock","Lock/unlock"),("vckick @user","Kick from VC"),("vcmute/vcunmute","Mute"),("vcdeafen/vcundeafen","Deafen"),("vcwhitelist/vcblock","Access"),("vcclaim","Claim"),("vctransfer @user","Transfer"),("vcinfo","Info"),("vcactivity","Activity")],
-        "Economy": [("bal","Balance"),("daily","Daily coins"),("work","Work"),("deposit/withdraw","Bank"),("give @user <amt>","Give coins"),("rob @user","Rob coins")],
-        "Leveling": [("rank","Check rank"),("lb","Leaderboard"),("levelconfig xp/cooldown/channel/dm/toggle/set/reset/reward/show","Configure")],
-        "Roles": [("role create/delete/rename/color/info/give/take","Manage"),("role restore toggle/save","Persistence"),("welcome/leave channel/message/webhook/selfdestruct","Greetings"),("autorole add/remove/list","Auto‑role")],
-        "Activity Roles": [("activityrole add/remove/list/check","Activity‑based roles")],
-        "Reactions": [("rr <msgID> :emoji: @role","Reaction role"),("popularity threshold/role","Popularity")],
-        "Webhooks": [("webhook","UI panel"),("whcreate/whsend/whdelete/whlist","Manage")],
-        "Utility": [("ping","Latency"),("uptime","Uptime"),("dashboard","Web dashboard"),("panel","Web dashboard"),("userinfo","User info"),("serverinfo","Server info"),("avatar","Avatar"),("invite","Invite link"),("afk","AFK status"),("remind","Reminder"),("snipe/es","Deleted/edited msgs"),("clearsnipe","Clear snipe"),("embed <json>","JSON embed"),("autopublish","Auto‑publish")],
-        "Settings": [("settings","Menu"),("prefix <new>","Change prefix"),("alias add/remove/list","Aliases")],
-        "Automod": [("automod nsfw/spam/caps/links/invites/blacklist/channels/show","Configure automod")],
-        "Vanity": [("vanity code/role/channel/strict/toggle/check/show","Vanity system")],
-        "Owner": [("botname","Bot username"),("botavatar","Bot avatar"),("botstatus","Bot status")],
+        "Moderation": [("ban @user","Ban"),("unban <id>","Unban"),("kick @user","Kick"),("timeout @user 1h","Timeout"),("jail @user","Jail"),("warn @user","Warn"),("purge 10","Purge"),("lock/unlock","Lock channel"),("hide/unhide","Hide channel"),("nuke","Nuke"),("modsetup","Auto‑setup")],
+        "Voice": [("vcsetup","Setup"),("vcname <name>","Rename"),("vclimit <n>","Limit"),("vclock/unlock","Lock"),("vckick @user","Kick")],
+        "Economy": [("bal","Balance"),("daily","Daily"),("work","Work"),("deposit/withdraw","Bank"),("give @user <amt>","Give"),("rob @user","Rob")],
+        "Leveling": [("rank","Rank"),("lb","Leaderboard"),("lc xp/cooldown/channel/dm/toggle","Config")],
+        "Roles": [("r give @user @role","Give role"),("r take @user @role","Remove role"),("wl channel #ch","Welcome"),("leave channel #ch","Goodbye")],
+        "Activity": [("ar add @role msg 100","Add condition"),("ar check @user","Check progress")],
+        "Reactions": [("rr <msgID> :emoji: @role","Reaction role"),("pop on/off","Popularity toggle")],
+        "Webhooks": [("webhook","UI panel"),("whcreate <name>","Create webhook")],
+        "Utility": [("ping","Latency"),("afk <reason>","AFK"),("dashboard","Web panel"),("snipe/es","Snipe")],
+        "Automod": [("automod nsfw/spam/caps/links/invites on/off","Filter toggles")],
+        "Vanity": [("v code <text>","Set code"),("v role @role","Reward role"),("v scan","Manual scan")],
     }
-    cmd_html = ""
+    html = ""
     for cat, cmds in cats.items():
-        cmd_html += f'<div class="card"><h2>{cat}</h2>'
+        html += f'<div class="card"><h2>{cat}</h2>'
         for name, desc in cmds:
-            cmd_html += f'<div class="form-row"><span style="font-weight:600;color:var(--accent);min-width:180px;">,,{name}</span><span style="color:var(--muted);">{desc}</span></div>'
-        cmd_html += '</div>'
-    content = f'<h1>Command Reference</h1><p class="subtitle">All commands use the prefix <code>,,</code> or slash <code>/</code></p>{cmd_html}'
-    return render_page("commands", content, get_user())
+            html += f'<div class="form-row"><span style="font-weight:600;color:var(--accent);min-width:160px;">,,{name}</span><span style="color:var(--muted);">{desc}</span></div>'
+        html += '</div>'
+    return render("commands", f'<h1>Commands</h1><p class="subtitle">Prefix: <code>,,</code> or slash <code>/</code></p>{html}', get_user())
 
 def about_page():
-    content = """
-    <h1>About WingsForMyself</h1>
-    <div class="about-section">
-        <div class="card">
-            <h2>What is WingsForMyself?</h2>
-            <p>A powerful, all‑in‑one Discord bot built by <strong>@l_tters</strong>. It combines moderation, leveling, economy, voice channel management, automod, vanity roles, and a fully customizable web dashboard.</p>
-            <p>Version: <strong>3.0</strong> | Made with Python & discord.py</p>
-        </div>
-        <div class="card">
-            <h2>Support & Contact</h2>
-            <p>Need help? Join our support server:</p>
-            <a href="https://discord.gg/xtcy" class="btn btn-primary">Support Server</a>
-            <p style="margin-top:1rem;">Contact the developer directly on Discord: <strong>@l_tters</strong></p>
-        </div>
-    </div>
-    """
-    return render_page("about", content, get_user())
+    return render("about", """
+    <h1>About</h1>
+    <div class="card"><h2>What is WingsForMyself?</h2><p>A powerful Discord bot by <strong>@l_tters</strong> — moderation, leveling, economy, voice, automod, vanity, and a full web dashboard.</p></div>
+    <div class="card"><h2>Support</h2><p>Server: <a href="https://discord.gg/xtcy" class="btn btn-primary btn-sm">Join</a></p><p>Contact: <strong>@l_tters</strong></p></div>
+    """, get_user())
 
 def invite_page():
-    cid = CLIENT_ID or "YOUR_CLIENT_ID"
-    link = f"https://discord.com/oauth2/authorize?client_id={cid}&permissions=8&scope=bot%20applications.commands"
-    content = f"""
-    <h1>Add to Server</h1>
-    <p class="subtitle">Invite WingsForMyself with full permissions.</p>
-    <div class="card" style="text-align:center;">
-        <p style="font-size:1.1rem;margin-bottom:1.5rem;">Click below to add the bot.</p>
-        <a href="{link}" class="btn btn-primary" style="font-size:1.1rem;padding:1rem 2.5rem;">Invite Bot</a>
-        <br><br>
-        <button class="btn btn-outline btn-sm" onclick="navigator.clipboard.writeText('{link}');this.textContent='Copied!'">Copy Link</button>
-    </div>
-    """
-    return render_page("invite", content, get_user())
-
-def user_dashboard_page(user):
-    bot = app.config['bot']
-    headers = {"Authorization": f"Bearer {user['access_token']}"}
-    try:
-        resp = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers=headers)
-        user_guilds = resp.json() if resp.status_code == 200 else []
-    except:
-        user_guilds = []
-    admin_guilds = [g for g in user_guilds if (g.get('permissions',0) & 0x20) == 0x20]
-    bot_guild_ids = [g.id for g in bot.guilds]
-    mutual = [g for g in admin_guilds if int(g['id']) in bot_guild_ids]
-
-    guild_html = ""
-    for g in mutual:
-        icon = f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png" if g.get('icon') else ""
-        guild_html += f"""
-        <div class="guild-row">
-            <img src="{icon}" alt="" onerror="this.style.display='none'">
-            <div class="info"><h3>{g['name']}</h3><p>Owner: {'Yes' if g.get('owner') else 'No'}</p></div>
-            <a href="/manage/{g['id']}" class="btn btn-outline btn-sm">Manage</a>
-        </div>"""
-
-    content = f"""
-    <h1>My Servers</h1>
-    <p class="subtitle">Servers where you can manage the bot</p>
-    <div class="card">
-        <div class="guild-list">{guild_html if guild_html else '<p style="color:var(--muted)">No eligible servers found. Make sure you are an admin and the bot is in the server.</p>'}</div>
-    </div>
-    """
-    return render_page("dashboard", content, user)
+    link = f"https://discord.com/oauth2/authorize?client_id={CLIENT_ID or 'YOUR_ID'}&permissions=8&scope=bot%20applications.commands"
+    return render("invite", f'<h1>Invite Bot</h1><div class="card" style="text-align:center;"><a href="{link}" class="btn btn-primary btn-lg">Add to Server</a></div>', get_user())
 
 # ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT (fully working)
+#  USER DASHBOARD (My Servers)
+# ═══════════════════════════════════════════════════════════════════
+def user_dashboard(user):
+    bot = app.config['bot']
+    try:
+        r = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers={"Authorization": f"Bearer {user['access_token']}"}, timeout=10)
+        guilds = r.json() if r.status_code == 200 else []
+    except:
+        guilds = []
+    admin = [g for g in guilds if (g.get('permissions', 0) & 0x20) == 0x20]
+    bot_ids = [g.id for g in bot.guilds]
+    mutual = [g for g in admin if int(g['id']) in bot_ids]
+
+    html = ""
+    for g in mutual:
+        icon = f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png" if g.get('icon') else ""
+        html += f'<div class="guild-row"><img src="{icon}" onerror="this.style.display=\'none\'"><div class="info"><h3>{g["name"]}</h3><p>{"Owner" if g.get("owner") else "Admin"}</p></div><a href="/manage/{g["id"]}" class="btn btn-outline btn-sm">Manage</a></div>'
+
+    return render("dashboard", f'<h1>My Servers</h1><div class="card"><div class="guild-list">{html if html else "<p>No eligible servers found. Make sure you are an admin and the bot is in the server.</p>"}</div></div>', user)
+
+# ═══════════════════════════════════════════════════════════════════
+#  SERVER MANAGEMENT (full tabs)
 # ═══════════════════════════════════════════════════════════════════
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
     if not guild:
-        return render_page("home", '<div class="card"><p>Server not found.</p></div>', get_user())
+        return render("home", '<div class="card"><p>Server not found.</p></div>', get_user())
 
     async def fetch():
         db = Database()
@@ -371,7 +299,7 @@ def manage_page(bot, guild_id, message=""):
     msg_html = f'<div class="msg">{message}</div>' if message else ""
 
     content = f"""
-    <a href="/" style="color:var(--accent);">← Back</a>
+    <a href="/dashboard" style="color:var(--accent);">← Back</a>
     <h1>{guild.name}</h1>
     <p class="subtitle">{guild.member_count or 0} members</p>
     {msg_html}
@@ -448,84 +376,13 @@ def manage_page(bot, guild_id, message=""):
         {rr_html if rr_html else '<p style="color:var(--muted)">No reaction roles set.</p>'}
     </div>
     """
-    return render_page("home", content, get_user())
+    return render("home", content, get_user())
 
 # ═══════════════════════════════════════════════════════════════════
-#  ROUTES
+#  CUSTOMIZE BOT
 # ═══════════════════════════════════════════════════════════════════
-
-@app.route('/')
-def index():
-    return home_page()
-
-@app.route('/commands')
-def commands_route():
-    return commands_page()
-
-@app.route('/about')
-def about_route():
-    return about_page()
-
-@app.route('/invite')
-def invite_route():
-    return invite_page()
-
-@app.route('/login')
-def login():
-    state = secrets.token_urlsafe(16)
-    session['oauth_state'] = state
-    params = {
-        'client_id': CLIENT_ID,
-        'redirect_uri': REDIRECT_URI,
-        'response_type': 'code',
-        'scope': 'identify guilds',
-        'state': state
-    }
-    url = AUTHORIZATION_BASE_URL + '?' + '&'.join([f"{k}={v}" for k,v in params.items()])
-    return redirect(url)
-
-@app.route('/callback')
-def callback():
-    if request.args.get('state') != session.pop('oauth_state', None):
-        return "Invalid state", 400
-    code = request.args.get('code')
-    data = {
-        'client_id': CLIENT_ID,
-        'client_secret': CLIENT_SECRET,
-        'grant_type': 'authorization_code',
-        'code': code,
-        'redirect_uri': REDIRECT_URI
-    }
-    headers = {'Content-Type': 'application/x-www-form-urlencoded'}
-    r = requests.post(TOKEN_URL, data=data, headers=headers)
-    r.raise_for_status()
-    token = r.json()
-    access_token = token['access_token']
-    user_resp = requests.get(f"{API_ENDPOINT}/users/@me", headers={"Authorization": f"Bearer {access_token}"})
-    user_data = user_resp.json()
-    avatar_url = f"https://cdn.discordapp.com/avatars/{user_data['id']}/{user_data['avatar']}.png" if user_data.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png"
-    session['user'] = {
-        'id': user_data['id'],
-        'username': user_data['username'],
-        'avatar_url': avatar_url,
-        'access_token': access_token
-    }
-    return redirect('/dashboard')
-
-@app.route('/logout')
-def logout():
-    session.pop('user', None)
-    return redirect('/')
-
-@app.route('/dashboard')
-def dashboard_route():
-    user = get_user()
-    if not user:
-        return redirect('/login')
-    return user_dashboard_page(user)
-
 @app.route('/customize', methods=['GET','POST'])
-def customize_route():
+def customize():
     bot = app.config['bot']
     message = ""
     if request.method == 'POST':
@@ -549,12 +406,75 @@ def customize_route():
                 message = "Status updated."
         except Exception as e:
             message = f"Error: {e}"
-    # Quick customize page
-    content = f'<h1>Customize Bot</h1><div class="msg">{message}</div>' if message else '<h1>Customize Bot</h1>'
-    content += '''<form method="POST" class="card"><label>Avatar URL:</label><input name="avatar_url"><button class="btn btn-primary btn-sm">Update</button></form>
-    <form method="POST" class="card"><label>Username:</label><input name="username"><button class="btn btn-primary btn-sm">Update</button></form>
-    <form method="POST" class="card"><label>Status:</label><select name="status_type"><option value="watching">Watching</option><option value="playing">Playing</option><option value="listening">Listening</option></select><input name="status_text" placeholder=",,help"><button class="btn btn-primary btn-sm">Update</button></form>'''
-    return render_page("home", content, get_user())
+    content = f'<h1>Customize Bot</h1>{"<div class=\'msg\'>"+message+"</div>" if message else ""}'
+    content += f'''<div class="card"><form method="POST"><label>Avatar URL:</label><input name="avatar_url" placeholder="https://..."><button class="btn btn-primary btn-sm">Update</button></form></div>
+    <div class="card"><form method="POST"><label>Username:</label><input name="username" value="{bot.user.name}"><button class="btn btn-primary btn-sm">Update</button></form></div>
+    <div class="card"><form method="POST"><label>Status:</label><select name="status_type"><option value="watching">Watching</option><option value="playing">Playing</option><option value="listening">Listening</option></select><input name="status_text" placeholder=",,help"><button class="btn btn-primary btn-sm">Update</button></form></div>'''
+    return render("customize", content, get_user())
+
+# ═══════════════════════════════════════════════════════════════════
+#  BOT REFERENCE (password protected)
+# ═══════════════════════════════════════════════════════════════════
+@app.route('/reference', methods=['GET','POST'])
+def reference():
+    if request.method == 'POST':
+        if request.form.get('email') == ADMIN_EMAIL and request.form.get('password') == ADMIN_PASSWORD:
+            session['ref_auth'] = True
+        else:
+            return "Wrong credentials.", 403
+    if not session.get('ref_auth'):
+        return '''<div class="card"><form method="POST"><label>Email:</label><input name="email" value="serynaswish13@gmail.com"><label>Password:</label><input name="password" type="password"><button class="btn btn-primary">Login</button></form></div>'''
+    return render("home", "<div class='card'><h1>🍃 Bot Reference</h1><p>All commands, environment variables, and file structure are documented in the <strong>BOT_REFERENCE.md</strong> file in the GitHub repository.</p><p>Ask @l_tters for access.</p></div>", get_user())
+
+# ═══════════════════════════════════════════════════════════════════
+#  ROUTES
+# ═══════════════════════════════════════════════════════════════════
+@app.route('/')
+def index():
+    return landing_page()
+
+@app.route('/commands')
+def commands_route():
+    return commands_page()
+
+@app.route('/about')
+def about_route():
+    return about_page()
+
+@app.route('/invite')
+def invite_route():
+    return invite_page()
+
+@app.route('/login')
+def login():
+    state = secrets.token_urlsafe(16)
+    session['oauth_state'] = state
+    params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT_URI, 'response_type': 'code', 'scope': 'identify guilds', 'state': state}
+    return redirect(AUTH_URL + '?' + '&'.join([f"{k}={v}" for k,v in params.items()]))
+
+@app.route('/callback')
+def callback():
+    if request.args.get('state') != session.pop('oauth_state', None):
+        return "Invalid state", 400
+    r = requests.post(TOKEN_URL, data={'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET, 'grant_type': 'authorization_code', 'code': request.args['code'], 'redirect_uri': REDIRECT_URI}, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    token = r.json().get('access_token')
+    if not token:
+        return "OAuth failed. Check your CLIENT_ID, CLIENT_SECRET, and REDIRECT_URI environment variables.", 500
+    user = requests.get(f"{API_ENDPOINT}/users/@me", headers={"Authorization": f"Bearer {token}"}).json()
+    session['user'] = {'id': user['id'], 'username': user['username'], 'avatar_url': f"https://cdn.discordapp.com/avatars/{user['id']}/{user['avatar']}.png" if user.get('avatar') else "https://cdn.discordapp.com/embed/avatars/0.png", 'access_token': token}
+    return redirect('/dashboard')
+
+@app.route('/logout')
+def logout():
+    session.pop('user', None)
+    return redirect('/')
+
+@app.route('/dashboard')
+def dashboard_route():
+    user = get_user()
+    if not user:
+        return redirect('/login')
+    return user_dashboard(user)
 
 @app.route('/manage/<int:guild_id>', methods=['GET','POST'])
 def manage_route(guild_id):
@@ -611,19 +531,13 @@ def manage_route(guild_id):
                 elif action == 'vanity_strict':
                     await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_strict','1' if request.form.get('vanity_strict')=='on' else '0'))
                 elif action == 'send_embed':
-                    embed = discord.Embed(
-                        title=request.form.get('embed_title') or None,
-                        description=request.form.get('embed_desc') or None,
-                        color=int(request.form.get('embed_color','#2d8a4e').lstrip('#'),16)
-                    )
-                    if request.form.get('embed_image'):
-                        embed.set_image(url=request.form.get('embed_image'))
+                    embed = discord.Embed(title=request.form.get('embed_title') or None, description=request.form.get('embed_desc') or None, color=int(request.form.get('embed_color','#2d8a4e').lstrip('#'),16))
+                    if request.form.get('embed_image'): embed.set_image(url=request.form.get('embed_image'))
                     ch = bot.get_channel(int(request.form.get('embed_channel',0)))
-                    if ch:
-                        await ch.send(embed=embed)
+                    if ch: await ch.send(embed=embed)
                 await db.close()
             run_on_loop(apply())
-            message = "Settings saved successfully."
+            message = "Saved."
         except Exception as e:
             message = f"Error: {str(e)}"
     return manage_page(bot, guild_id, message)

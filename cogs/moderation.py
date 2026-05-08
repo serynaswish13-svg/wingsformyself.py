@@ -673,31 +673,44 @@ class Moderation(commands.Cog):
         await self.bot.change_presence(activity=activity)
         await ctx.send(f"Status set to {status_type} {text}.")
 
-    # ========== AUTOMOD COMMANDS ==========
+        # ========== AUTOMOD COMMANDS (UPGRADED) ==========
     @commands.hybrid_group(name="automod")
     @commands.has_permissions(manage_guild=True)
     async def automod(self, ctx):
         if ctx.invoked_subcommand is None:
-            embed = discord.Embed(title="Automod Commands", color=Colors.SECURITY)
+            embed = discord.Embed(title="🍃 Automod", color=Colors.SECURITY)
             embed.description = (
-                "`,,automod nsfw on/off`\n"
-                "`,,automod spam` — Configure spam\n"
-                "`,,automod caps` — Configure caps\n"
-                "`,,automod links` — Configure links\n"
-                "`,,automod invites` — Configure invites\n"
-                "`,,automod blacklist add/remove/list`\n"
-                "`,,automod channels <#channel1,#channel2...>` — Set monitored channels (or `all`)\n"
-                "`,,automod show` — View current settings"
+                "`,,automod nsfw on|off [punish] [duration] [warning]`\n"
+                "`,,automod spam on|off [threshold] [action] [delete]`\n"
+                "`,,automod caps on|off [threshold] [percent] [delete]`\n"
+                "`,,automod links on|off [delete] [whitelist]`\n"
+                "`,,automod invites on|off [delete] [whitelist]`\n"
+                "`,,automod blacklist add|remove|list`\n"
+                "`,,automod channels <#channels...|all>`\n"
+                "`,,automod channelmsg #ch <type> <msg>`\n"
+                "`,,automod show`"
             )
             await ctx.send(embed=embed, ephemeral=True)
 
     @automod.command(name="nsfw")
-    async def am_nsfw(self, ctx, state: str):
-        if state.lower() not in ("on","off"): return await ctx.send("Use on/off.", ephemeral=True)
+    async def am_nsfw(self, ctx, state: str = None, punish: str = None, duration: str = None, *, warning: str = None):
+        """Configure NSFW filter. Punish: delete, mute, kick, ban"""
         db = Database()
-        await db.execute("UPDATE guild_config SET automod_nsfw=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if state and state.lower() in ("on","off"):
+            await db.execute("UPDATE guild_config SET automod_nsfw=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if punish and punish.lower() in ("delete","mute","kick","ban"):
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_punish",punish.lower()))
+        if duration:
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_mute_duration",duration))
+        if warning:
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"nsfw_warning",warning))
         await db.close()
-        await ctx.send(f"NSFW filter turned {state}.", ephemeral=True)
+        parts = []
+        if state: parts.append(f"State: {state}")
+        if punish: parts.append(f"Punish: {punish}")
+        if duration: parts.append(f"Mute duration: {duration}")
+        if warning: parts.append("Warning set")
+        await ctx.send(f"🍃 NSFW: {', '.join(parts) if parts else 'No changes.'}", ephemeral=True)
 
     @automod.command(name="spam")
     async def am_spam(self, ctx, state: str = None, threshold: int = None, action: str = None, duration: str = None, delete: str = None):
@@ -713,7 +726,7 @@ class Moderation(commands.Cog):
         if delete:
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"spam_delete","1" if delete.lower()=="yes" else "0"))
         await db.close()
-        await ctx.send(f"Spam settings updated.", ephemeral=True)
+        await ctx.send("🍃 Spam settings updated.", ephemeral=True)
 
     @automod.command(name="caps")
     async def am_caps(self, ctx, state: str = None, threshold: int = None, percent: int = None, delete: str = None):
@@ -727,7 +740,7 @@ class Moderation(commands.Cog):
         if delete:
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"caps_delete","1" if delete.lower()=="yes" else "0"))
         await db.close()
-        await ctx.send(f"Caps settings updated.", ephemeral=True)
+        await ctx.send("🍃 Caps settings updated.", ephemeral=True)
 
     @automod.command(name="links")
     async def am_links(self, ctx, state: str = None, delete: str = None, whitelist: str = None):
@@ -739,7 +752,7 @@ class Moderation(commands.Cog):
         if whitelist:
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_whitelist",whitelist))
         await db.close()
-        await ctx.send(f"Links settings updated.", ephemeral=True)
+        await ctx.send("🍃 Links settings updated.", ephemeral=True)
 
     @automod.command(name="invites")
     async def am_invites(self, ctx, state: str = None, delete: str = None, whitelist: str = None):
@@ -751,12 +764,12 @@ class Moderation(commands.Cog):
         if whitelist:
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_whitelist",whitelist))
         await db.close()
-        await ctx.send(f"Invites settings updated.", ephemeral=True)
+        await ctx.send("🍃 Invites settings updated.", ephemeral=True)
 
     @automod.group(name="blacklist")
     async def am_blacklist(self, ctx):
         if ctx.invoked_subcommand is None:
-            await ctx.send("Usage: `,,automod blacklist add/remove/list`", ephemeral=True)
+            await ctx.send("`,,automod blacklist add|remove|list`", ephemeral=True)
 
     @am_blacklist.command(name="add")
     async def am_bl_add(self, ctx, *, word: str):
@@ -766,7 +779,7 @@ class Moderation(commands.Cog):
         await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"blacklist_words",words))
         await db.execute("UPDATE guild_config SET automod_blacklist=1 WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
-        await ctx.send(f"Added `{word}` to blacklist.", ephemeral=True)
+        await ctx.send(f"🍃 `{word}` added to blacklist.", ephemeral=True)
 
     @am_blacklist.command(name="remove")
     async def am_bl_remove(self, ctx, *, word: str):
@@ -777,7 +790,7 @@ class Moderation(commands.Cog):
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"blacklist_words",",".join(words)))
             if not words: await db.execute("UPDATE guild_config SET automod_blacklist=0 WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
-        await ctx.send(f"Removed `{word}` from blacklist.", ephemeral=True)
+        await ctx.send(f"`{word}` removed from blacklist.", ephemeral=True)
 
     @am_blacklist.command(name="list")
     async def am_bl_list(self, ctx):
@@ -796,23 +809,42 @@ class Moderation(commands.Cog):
             if ids:
                 await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"automod_channels",",".join(ids)))
         await db.close()
-        await ctx.send("Automod channels updated.", ephemeral=True)
+        await ctx.send("🍃 Monitored channels updated.", ephemeral=True)
+
+    @automod.command(name="channelmsg")
+    async def am_channelmsg(self, ctx, channel: discord.TextChannel, rule_type: str, *, message: str):
+        """Set a custom automod message for a specific channel. Types: nsfw, spam, caps, links, invites, blacklist"""
+        valid = ("nsfw","spam","caps","links","invites","blacklist")
+        if rule_type.lower() not in valid:
+            return await ctx.send(f"Types: {', '.join(valid)}", ephemeral=True)
+        db = Database()
+        await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)",
+                         (ctx.guild.id, f"msg_{channel.id}_{rule_type.lower()}", message))
+        await db.close()
+        await ctx.send(f"🍃 Custom `{rule_type}` message set for {channel.mention}.", ephemeral=True)
 
     @automod.command(name="show")
     async def am_show(self, ctx):
         db = Database()
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        embed = discord.Embed(title="Automod Settings", color=Colors.SECURITY)
-        embed.add_field(name="NSFW", value="On" if config['automod_nsfw'] else "Off")
-        embed.add_field(name="Spam", value="On" if config['automod_spam'] else "Off")
-        embed.add_field(name="Caps", value="On" if config['automod_caps'] else "Off")
-        embed.add_field(name="Links", value="On" if config['automod_links'] else "Off")
-        embed.add_field(name="Invites", value="On" if config['automod_invites'] else "Off")
-        embed.add_field(name="Blacklist", value="On" if config['automod_blacklist'] else "Off")
+        nsfw_punish = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='nsfw_punish'", (ctx.guild.id,))
+        nsfw_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='nsfw_warning'", (ctx.guild.id,))
+        spam_th = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_threshold'", (ctx.guild.id,))
+        spam_act = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_action'", (ctx.guild.id,))
+        caps_th = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_threshold'", (ctx.guild.id,))
+        caps_pct = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_percent'", (ctx.guild.id,))
         ch = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
-        embed.add_field(name="Channels", value=ch['value'] if ch else "All")
         await db.close()
+
+        embed = discord.Embed(title="🍃 Automod Settings", color=Colors.SECURITY)
+        embed.add_field(name="NSFW", value=f"{'On' if config['automod_nsfw'] else 'Off'} | Punish: {nsfw_punish['value'] if nsfw_punish else 'delete'} | Warn: {nsfw_warn['value'] if nsfw_warn else 'Default'}")
+        embed.add_field(name="Spam", value=f"{'On' if config['automod_spam'] else 'Off'} | Threshold: {spam_th['value'] if spam_th else '5'} | Action: {spam_act['value'] if spam_act else 'delete'}")
+        embed.add_field(name="Caps", value=f"{'On' if config['automod_caps'] else 'Off'} | Threshold: {caps_th['value'] if caps_th else '10'} | %: {caps_pct['value'] if caps_pct else '70'}")
+        embed.add_field(name="Links", value=f"{'On' if config['automod_links'] else 'Off'}")
+        embed.add_field(name="Invites", value=f"{'On' if config['automod_invites'] else 'Off'}")
+        embed.add_field(name="Blacklist", value=f"{'On' if config['automod_blacklist'] else 'Off'}")
+        embed.add_field(name="Channels", value=ch['value'] if ch else "All")
         await ctx.send(embed=embed, ephemeral=True)
 
-async def setup(bot):
+        async def setup(bot):
     await bot.add_cog(Moderation(bot))

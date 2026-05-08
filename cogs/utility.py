@@ -1,6 +1,6 @@
 import discord
 from discord.ext import commands
-from discord.ui import Select, View
+from discord.ui import Select, View, Button
 from systems.database import Database
 from utils.formatters import format_duration, format_date, parse_time
 from config import Colors
@@ -13,7 +13,7 @@ class HelpSelect(Select):
         self.categories = categories
         self.bot = bot
         options = [discord.SelectOption(label=name) for name in categories]
-        super().__init__(placeholder="Choose a category...", options=options)
+        super().__init__(placeholder="🍃 Choose a category...", options=options)
 
     async def callback(self, interaction):
         cat = self.values[0]
@@ -44,31 +44,26 @@ class SnipeView(View):
         msg = self.messages[idx]
         embed = discord.Embed(description=msg.get('content') or "*No text*", timestamp=msg['timestamp'])
         embed.set_author(name=msg['author'].display_name, icon_url=msg['author'].display_avatar.url)
-        if msg.get('attachments'):
-            embed.set_image(url=msg['attachments'][0])
+        if msg.get('attachments'): embed.set_image(url=msg['attachments'][0])
         embed.set_footer(text=f"Snipe {idx+1}/{len(self.messages)}")
         return embed
 
     @discord.ui.button(label="<", style=discord.ButtonStyle.gray)
     async def prev(self, interaction, button):
         if interaction.user != self.user: return await interaction.response.send_message("Not yours.", ephemeral=True)
-        self.index -= 1
-        self.update_buttons()
+        self.index -= 1; self.update_buttons()
         await interaction.response.edit_message(embed=self.build_embed(self.index), view=self)
 
     @discord.ui.button(label=">", style=discord.ButtonStyle.gray)
     async def next(self, interaction, button):
         if interaction.user != self.user: return await interaction.response.send_message("Not yours.", ephemeral=True)
-        self.index += 1
-        self.update_buttons()
+        self.index += 1; self.update_buttons()
         await interaction.response.edit_message(embed=self.build_embed(self.index), view=self)
 
 class ESnipeView(View):
     def __init__(self, messages, user):
         super().__init__(timeout=60)
-        self.messages = messages
-        self.user = user
-        self.index = 0
+        self.messages = messages; self.user = user; self.index = 0
         self.update_buttons()
 
     def update_buttons(self):
@@ -87,15 +82,13 @@ class ESnipeView(View):
     @discord.ui.button(label="<", style=discord.ButtonStyle.gray)
     async def prev(self, interaction, button):
         if interaction.user != self.user: return await interaction.response.send_message("Not yours.", ephemeral=True)
-        self.index -= 1
-        self.update_buttons()
+        self.index -= 1; self.update_buttons()
         await interaction.response.edit_message(embed=self.build_embed(self.index), view=self)
 
     @discord.ui.button(label=">", style=discord.ButtonStyle.gray)
     async def next(self, interaction, button):
         if interaction.user != self.user: return await interaction.response.send_message("Not yours.", ephemeral=True)
-        self.index += 1
-        self.update_buttons()
+        self.index += 1; self.update_buttons()
         await interaction.response.edit_message(embed=self.build_embed(self.index), view=self)
 
 class Utility(commands.Cog):
@@ -105,20 +98,18 @@ class Utility(commands.Cog):
         self.start_time = time.time()
         self.afk_recent = {}
 
-    async def cog_unload(self):
-        self.reminder_task.cancel()
+    async def cog_unload(self): self.reminder_task.cancel()
 
     async def check_reminders(self):
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
             try:
                 db = Database()
-                rows = await db.fetchall("SELECT * FROM reminders WHERE reminded=0 AND remind_at <= ?", (datetime.utcnow().isoformat(),))
+                rows = await db.fetchall("SELECT * FROM reminders WHERE reminded=0 AND remind_at<=?", (datetime.utcnow().isoformat(),))
                 for r in rows:
                     user = self.bot.get_user(r[1])
                     if user:
-                        try:
-                            await user.send(f"Reminder: {r[3]}")
+                        try: await user.send(f"🍃 Reminder: {r[3]}")
                         except:
                             ch = self.bot.get_channel(r[2])
                             if ch: await ch.send(f"{user.mention} Reminder: {r[3]}")
@@ -137,16 +128,24 @@ class Utility(commands.Cog):
 
     @commands.hybrid_command(name="dashboard")
     async def dashboard(self, ctx):
-        await ctx.send("Dashboard: https://wingsformyself-py.onrender.com")
+        embed = discord.Embed(
+            title="🍃 WingsForMyself Dashboard",
+            description="Manage your server from your browser.",
+            color=0x2d8a4e
+        )
+        embed.add_field(name="Features", value="Prefix, leveling, automod, vanity, voice, modlogs & more", inline=False)
+        embed.set_footer(text="wingsformyself-py.onrender.com")
+        view = View(timeout=300)
+        view.add_item(Button(label="Open Dashboard", url="https://wingsformyself-py.onrender.com", style=discord.ButtonStyle.green))
+        await ctx.send(embed=embed, view=view)
 
     @commands.hybrid_command(name="userinfo")
-    async def userinfo(self, ctx, user: discord.Member = None):
-        target = user or ctx.author
-        embed = discord.Embed(color=target.color if target.color != discord.Color.default() else Colors.PRIMARY)
-        embed.set_author(name=str(target), icon_url=target.display_avatar.url)
-        embed.add_field(name="ID", value=target.id)
-        embed.add_field(name="Created", value=format_date(target.created_at))
-        embed.add_field(name="Joined", value=format_date(target.joined_at) if target.joined_at else "Unknown")
+    async def userinfo(self, ctx, user: discord.Member=None):
+        t = user or ctx.author
+        embed = discord.Embed(color=t.color if t.color!=discord.Color.default() else Colors.PRIMARY)
+        embed.set_author(name=str(t), icon_url=t.display_avatar.url)
+        embed.add_field(name="ID", value=t.id); embed.add_field(name="Created", value=format_date(t.created_at))
+        embed.add_field(name="Joined", value=format_date(t.joined_at) if t.joined_at else "Unknown")
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="serverinfo")
@@ -155,15 +154,13 @@ class Utility(commands.Cog):
         embed = discord.Embed(color=Colors.PRIMARY)
         embed.set_author(name=g.name, icon_url=g.icon.url if g.icon else None)
         embed.add_field(name="Owner", value=g.owner.mention if g.owner else "Unknown")
-        embed.add_field(name="Created", value=format_date(g.created_at))
-        embed.add_field(name="Members", value=g.member_count)
+        embed.add_field(name="Created", value=format_date(g.created_at)); embed.add_field(name="Members", value=g.member_count)
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="avatar")
-    async def avatar(self, ctx, user: discord.Member = None):
-        target = user or ctx.author
-        embed = discord.Embed(title=target.display_name)
-        embed.set_image(url=target.display_avatar.url)
+    async def avatar(self, ctx, user: discord.Member=None):
+        t = user or ctx.author
+        embed = discord.Embed(title=t.display_name); embed.set_image(url=t.display_avatar.url)
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="invite")
@@ -171,25 +168,20 @@ class Utility(commands.Cog):
         await ctx.send(f"Invite: {discord.utils.oauth_url(self.bot.user.id, permissions=discord.Permissions(administrator=True))}")
 
     @commands.hybrid_command(name="afk")
-    async def afk(self, ctx, *, reason: str = "AFK"):
+    async def afk(self, ctx, *, reason: str="AFK"):
         db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO afk_users (user_id,guild_id,reason,since_time,original_nickname) VALUES (?,?,?,?,?)",
-            (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name)
-        )
+        await db.execute("INSERT OR REPLACE INTO afk_users (user_id,guild_id,reason,since_time,original_nickname) VALUES (?,?,?,?,?)",
+                         (ctx.author.id, ctx.guild.id, reason, datetime.utcnow().isoformat(), ctx.author.nick or ctx.author.name))
         await db.close()
         self.afk_recent[ctx.author.id] = time.time()
-        await ctx.send(f"{ctx.author.mention} is now AFK: {reason}")
+        await ctx.send(f"🍃 {ctx.author.mention} is now AFK: {reason}")
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot or not message.guild:
-            return
+        if message.author.bot or not message.guild: return
         if message.author.id in self.afk_recent:
-            if time.time() - self.afk_recent[message.author.id] < 2:
-                return
-            else:
-                del self.afk_recent[message.author.id]
+            if time.time()-self.afk_recent[message.author.id] < 2: return
+            else: del self.afk_recent[message.author.id]
         db = Database()
         afk = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (message.author.id, message.guild.id))
         if afk:
@@ -198,28 +190,27 @@ class Utility(commands.Cog):
             await message.channel.send(f"Welcome back {message.author.mention}, AFK removed.", delete_after=5)
             return
         for m in message.mentions:
-            if m.id == message.author.id: continue
+            if m.id==message.author.id: continue
             afk_u = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (m.id, message.guild.id))
             if afk_u:
                 since = datetime.fromisoformat(afk_u[3]) if isinstance(afk_u[3], str) else afk_u[3]
-                await message.channel.send(f"{m.mention} is AFK: {afk_u[2]} (since {format_date(since)})")
+                await message.channel.send(f"💤 {m.mention} is AFK: {afk_u[2]} (since {format_date(since)})")
         await db.close()
 
     @commands.hybrid_command(name="remind")
-    async def remind(self, ctx, time_str: str, *, msg: str = "Reminder!"):
+    async def remind(self, ctx, time_str: str, *, msg: str="Reminder!"):
         parsed = parse_time(time_str)
-        if not parsed: return await ctx.send("Invalid time. Use 10m, 2h, 1d.", ephemeral=True)
+        if not parsed: return await ctx.send("Invalid time.", ephemeral=True)
         db = Database()
-        await db.execute("INSERT INTO reminders (user_id,channel_id,message,remind_at) VALUES (?,?,?,?)", (ctx.author.id, ctx.channel.id, msg, (datetime.utcnow()+parsed).isoformat()))
+        await db.execute("INSERT INTO reminders (user_id,channel_id,message,remind_at) VALUES (?,?,?,?)",
+                         (ctx.author.id, ctx.channel.id, msg, (datetime.utcnow()+parsed).isoformat()))
         await db.close()
-        await ctx.send("Reminder set.", ephemeral=True)
+        await ctx.send("🍃 Reminder set.", ephemeral=True)
 
     async def get_account(self, uid, gid):
         db = Database()
         acc = await db.fetch("SELECT * FROM economy WHERE user_id=? AND guild_id=?", (uid, gid))
-        if not acc:
-            await db.execute("INSERT INTO economy (user_id,guild_id) VALUES (?,?)", (uid, gid))
-            acc = await db.fetch("SELECT * FROM economy WHERE user_id=? AND guild_id=?", (uid, gid))
+        if not acc: await db.execute("INSERT INTO economy (user_id,guild_id) VALUES (?,?)", (uid, gid)); acc = await db.fetch("SELECT * FROM economy WHERE user_id=? AND guild_id=?", (uid, gid))
         return acc
 
     async def update_balance(self, uid, gid, wallet=None, bank=None):
@@ -228,42 +219,35 @@ class Utility(commands.Cog):
         if bank is not None: await db.execute("UPDATE economy SET bank=? WHERE user_id=? AND guild_id=?", (bank, uid, gid))
 
     @commands.hybrid_command(name="bal")
-    async def bal(self, ctx, user: discord.Member = None):
-        u = user or ctx.author
-        acc = await self.get_account(u.id, ctx.guild.id)
+    async def bal(self, ctx, user: discord.Member=None):
+        u = user or ctx.author; acc = await self.get_account(u.id, ctx.guild.id)
         await ctx.send(f"{u.display_name}: Wallet {acc['wallet']} | Bank {acc['bank']} | Net {acc['wallet']+acc['bank']}")
 
     @commands.hybrid_command(name="daily")
     @commands.cooldown(1, 86400, commands.BucketType.user)
     async def daily(self, ctx):
-        acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amount = random.randint(100, 300)
+        acc = await self.get_account(ctx.author.id, ctx.guild.id); amount = random.randint(100, 300)
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet']+amount)
-        db = Database()
-        await db.execute("UPDATE economy SET last_daily=? WHERE user_id=? AND guild_id=?", (datetime.utcnow().isoformat(), ctx.author.id, ctx.guild.id))
-        await db.close()
+        db = Database(); await db.execute("UPDATE economy SET last_daily=? WHERE user_id=? AND guild_id=?", (datetime.utcnow().isoformat(), ctx.author.id, ctx.guild.id)); await db.close()
         await ctx.send(f"Daily: +{amount} coins.")
 
     @commands.hybrid_command(name="work")
     @commands.cooldown(1, 3600, commands.BucketType.user)
     async def work(self, ctx):
-        acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amount = random.randint(50, 200)
+        acc = await self.get_account(ctx.author.id, ctx.guild.id); amount = random.randint(50, 200)
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet']+amount)
         await ctx.send(f"Work: +{amount} coins.")
 
     @commands.hybrid_command(name="deposit")
     async def deposit(self, ctx, amount: str):
-        acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amt = acc['wallet'] if amount.lower() == "all" else int(amount)
+        acc = await self.get_account(ctx.author.id, ctx.guild.id); amt = acc['wallet'] if amount.lower()=="all" else int(amount)
         if amt > acc['wallet']: return await ctx.send("Not enough.", ephemeral=True)
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet']-amt, bank=acc['bank']+amt)
         await ctx.send(f"Deposited {amt}.")
 
     @commands.hybrid_command(name="withdraw")
     async def withdraw(self, ctx, amount: str):
-        acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amt = acc['bank'] if amount.lower() == "all" else int(amount)
+        acc = await self.get_account(ctx.author.id, ctx.guild.id); amt = acc['bank'] if amount.lower()=="all" else int(amount)
         if amt > acc['bank']: return await ctx.send("Not enough.", ephemeral=True)
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet']+amt, bank=acc['bank']-amt)
         await ctx.send(f"Withdrew {amt}.")
@@ -295,55 +279,40 @@ class Utility(commands.Cog):
             await ctx.send(f"Caught! Fined {fine}.")
 
     @commands.hybrid_command(name="snipe")
-    async def snipe(self, ctx, channel: discord.TextChannel = None):
-        ch = channel or ctx.channel
-        cache = getattr(self.bot, 'snipe_cache', {})
+    async def snipe(self, ctx, channel: discord.TextChannel=None):
+        ch = channel or ctx.channel; cache = getattr(self.bot, 'snipe_cache', {})
         if ch.id not in cache or not cache[ch.id]: return await ctx.send("Nothing to snipe.", ephemeral=True)
-        msgs = cache[ch.id]
-        view = SnipeView(msgs, ctx.author)
+        view = SnipeView(cache[ch.id], ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
 
     @commands.hybrid_command(name="es")
-    async def es(self, ctx, channel: discord.TextChannel = None):
-        ch = channel or ctx.channel
-        cache = getattr(self.bot, 'esnipe_cache', {})
+    async def es(self, ctx, channel: discord.TextChannel=None):
+        ch = channel or ctx.channel; cache = getattr(self.bot, 'esnipe_cache', {})
         if ch.id not in cache or not cache[ch.id]: return await ctx.send("Nothing to edit-snipe.", ephemeral=True)
-        msgs = cache[ch.id]
-        view = ESnipeView(msgs, ctx.author)
+        view = ESnipeView(cache[ch.id], ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
 
     @commands.hybrid_command(name="clearsnipe")
     @commands.has_permissions(manage_messages=True)
-    async def clearsnipe(self, ctx, channel: discord.TextChannel = None):
-        ch = channel or ctx.channel
-        cache = getattr(self.bot, 'snipe_cache', {})
-        if ch.id in cache:
-            del cache[ch.id]
-            await ctx.send("Snipes cleared.", ephemeral=True)
-        else:
-            await ctx.send("No snipes to clear.", ephemeral=True)
+    async def clearsnipe(self, ctx, channel: discord.TextChannel=None):
+        ch = channel or ctx.channel; cache = getattr(self.bot, 'snipe_cache', {})
+        if ch.id in cache: del cache[ch.id]; await ctx.send("Snipes cleared.", ephemeral=True)
+        else: await ctx.send("No snipes.", ephemeral=True)
 
     @commands.hybrid_command(name="embed")
     async def embed_builder(self, ctx, *, json_input: str):
-        try:
-            embed = discord.Embed.from_dict(json.loads(json_input))
-            await ctx.send(embed=embed)
-        except:
-            await ctx.send("Invalid JSON.", ephemeral=True)
+        try: await ctx.send(embed=discord.Embed.from_dict(json.loads(json_input)))
+        except: await ctx.send("Invalid JSON.", ephemeral=True)
 
     @commands.hybrid_command(name="autopublish")
     @commands.has_permissions(manage_messages=True)
-    async def autopublish(self, ctx, channel: discord.TextChannel = None):
+    async def autopublish(self, ctx, channel: discord.TextChannel=None):
         ch = channel or ctx.channel
-        if not ch.is_news(): return await ctx.send("Not an announcement channel.", ephemeral=True)
+        if not ch.is_news(): return await ctx.send("Not announcement channel.", ephemeral=True)
         db = Database()
         row = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='autopublish' AND channel_id=?", (ctx.guild.id, ch.id))
-        if row:
-            await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='autopublish' AND channel_id=?", (ctx.guild.id, ch.id))
-            await ctx.send("Auto-publish off.")
-        else:
-            await db.execute("INSERT INTO guild_settings (guild_id,setting,channel_id,value) VALUES (?,?,?,?)", (ctx.guild.id, "autopublish", ch.id, "1"))
-            await ctx.send("Auto-publish on.")
+        if row: await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='autopublish' AND channel_id=?", (ctx.guild.id, ch.id)); await ctx.send("Auto-publish off.")
+        else: await db.execute("INSERT INTO guild_settings (guild_id,setting,channel_id,value) VALUES (?,?,?,?)", (ctx.guild.id,"autopublish",ch.id,"1")); await ctx.send("Auto-publish on.")
 
     @commands.Cog.listener()
     async def on_message_autopublish(self, message):
@@ -358,64 +327,44 @@ class Utility(commands.Cog):
     async def help(self, ctx):
         categories = {
             "Moderation": {"color": Colors.MODERATION, "description": "All moderation commands.", "commands": [
-                ("ban/unban", "Ban/unban members", "`,,ban @user [reason]`"),
-                ("timeout/mute", "Timeout a member", "`,,timeout @user 1h`"),
-                ("rmute/imute", "Reaction/Image mutes", "`,,rmute @user`"),
-                ("jail/unjail", "Jail system", "`,,jail @user`"),
-                ("warn/warnings", "Warning system", "`,,warn @user <reason>`"),
-                ("purge/slowmode", "Message cleanup", "`,,purge 10`"),
-                ("modsetup", "Auto-setup moderation", "`,,modsetup`")
+                ("ban/unban", "Ban/unban", "`,,ban @user [reason]`"), ("timeout/mute", "Timeout", "`,,timeout @user 1h`"),
+                ("rmute/imute", "Reaction/Image mute", "`,,rmute @user`"), ("jail/unjail", "Jail system", "`,,jail @user`"),
+                ("warn/warnings", "Warning system", "`,,warn @user <reason>`"), ("purge/slowmode", "Cleanup", "`,,purge 10`"),
+                ("modsetup", "Auto-setup", "`,,modsetup`"), ("lock/hide/nuke", "Channel tools", "`,,lock`")
             ]},
-            "Voice": {"color": Colors.VC, "description": "Temporary voice channels.", "commands": [
-                ("vcsetup", "VC system setup", "`,,vcsetup`"),
-                ("vcname/vclimit", "Rename/limit VC", "`,,vcname <name>`"),
-                ("vclock/unlock", "Lock/unlock VC", "`,,vclock`")
+            "Voice": {"color": Colors.VC, "description": "Temporary VCs.", "commands": [
+                ("vcsetup", "Setup wizard", "`,,vcsetup`"), ("vcname/vclimit", "Rename/limit VC", "`,,vcname <name>`"),
+                ("vclock/unlock", "Lock/unlock", "`,,vclock`"), ("vckick/vcmute", "Moderate VC", "`,,vckick @user`")
             ]},
-            "Economy": {"color": Colors.ECONOMY, "description": "Earn and spend coins.", "commands": [
-                ("bal", "Check balance", "`,,bal`"),
-                ("daily", "Daily reward", "`,,daily`"),
-                ("work", "Work for coins", "`,,work`"),
-                ("deposit/withdraw", "Bank", "`,,deposit all`"),
-                ("give/rob", "Transfer coins", "`,,give @user 100`")
+            "Economy": {"color": Colors.ECONOMY, "description": "Earn & spend.", "commands": [
+                ("bal", "Balance", "`,,bal`"), ("daily/work", "Earn coins", "`,,daily`"),
+                ("deposit/withdraw", "Bank", "`,,deposit all`"), ("give/rob", "Transfer", "`,,give @user 100`")
             ]},
-            "Leveling": {"color": Colors.SUCCESS, "description": "XP & ranking.", "commands": [
-                ("rank", "Check rank", "`,,rank`"),
-                ("leaderboard", "Top members", "`,,lb`"),
-                ("levelconfig", "Configure leveling", "`,,levelconfig xp 20`")
+            "Leveling": {"color": Colors.SUCCESS, "description": "XP & ranks.", "commands": [
+                ("rank/lb", "Rank & leaderboard", "`,,rank`"), ("levelconfig", "Configure", "`,,lc xp 20`")
             ]},
             "Roles": {"color": Colors.PRIMARY, "description": "Role management.", "commands": [
-                ("role create/delete", "Create/delete roles", "`,,role create Member`"),
-                ("role color/rename", "Edit roles", "`,,role color @role ff0000`"),
-                ("role restore", "Auto-restore roles", "`,,role restore toggle`"),
-                ("welcome/leave", "Welcome/leave messages", "`,,welcome channel #channel`")
+                ("r give/take", "Assign roles", "`,,r give @user @role`"), ("welcome/leave", "Greetings", "`,,wl channel #ch`")
             ]},
-            "Activity Roles": {"color": Colors.WARNING, "description": "Auto-roles by activity.", "commands": [
-                ("activityrole add", "Add condition", "`,,activityrole add @Active level 10`"),
-                ("activityrole list", "List", "`,,activityrole list`")
+            "Activity Roles": {"color": Colors.WARNING, "description": "Auto-roles.", "commands": [
+                ("ar add", "Add condition", "`,,ar add @role msg 100`"), ("ar check", "Progress", "`,,ar check @user`")
             ]},
-            "Reactions": {"color": Colors.INFO, "description": "Reaction roles & popularity.", "commands": [
-                ("rr", "Set reaction role", "`,,rr <msgID> :emoji: @role`"),
-                ("popularity", "Configure", "`,,popularity threshold 10`")
+            "Reactions": {"color": Colors.INFO, "description": "Reaction roles.", "commands": [
+                ("rr", "Set reaction role", "`,,rr <msgID> :emoji: @role`"), ("pop", "Popularity", "`,,pop on`")
             ]},
             "Webhooks": {"color": Colors.WEBHOOK, "description": "Webhook manager.", "commands": [
-                ("webhook", "Open UI", "`,,webhook`"),
-                ("whcreate/whsend", "Quick commands", "`,,whcreate myhook`")
+                ("webhook", "UI panel", "`,,webhook`"), ("whcreate/whsend", "Quick commands", "`,,whcreate name`")
             ]},
-            "Other": {"color": Colors.PRIMARY, "description": "Snipe, AFK, etc.", "commands": [
-                ("snipe/es", "Deleted/edited msgs", "`,,snipe`"),
-                ("embed", "JSON embed", "`,,embed <json>`"),
-                ("afk", "Set AFK", "`,,afk <reason>`"),
-                ("remind", "Reminders", "`,,remind 1h <msg>`"),
-                ("userinfo/serverinfo", "Info", "`,,userinfo`")
+            "Other": {"color": Colors.PRIMARY, "description": "Utility.", "commands": [
+                ("snipe/es", "Deleted/edited msgs", "`,,snipe`"), ("afk", "AFK status", "`,,afk reason`"),
+                ("dashboard", "Web panel", "`,,dashboard`"), ("embed", "JSON embed", "`,,embed <json>`")
             ]},
             "Settings": {"color": Colors.PRIMARY, "description": "Server settings.", "commands": [
-                ("settings", "Settings menu", "`,,settings`"),
-                ("prefix", "Change prefix", "`,,prefix !`"),
-                ("alias", "Aliases", "`,,alias add ban b`")
+                ("prefix", "Change prefix", "`,,prefix !`"), ("alias", "Aliases", "`,,alias add ban b`")
             ]}
         }
         view = HelpView(categories, self.bot)
-        embed = discord.Embed(title="Help", description="Select a category.", color=Colors.PRIMARY)
+        embed = discord.Embed(title="🍃 Help", description="Select a category.", color=Colors.PRIMARY)
         await ctx.send(embed=embed, view=view)
 
 async def setup(bot):
