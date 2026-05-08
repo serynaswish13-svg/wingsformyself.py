@@ -9,7 +9,7 @@ class WingsForMyself(commands.Bot):
     def __init__(self):
         intents = discord.Intents.all()
         super().__init__(
-            command_prefix=commands.when_mentioned_or(",,"),
+            command_prefix=",,",  # placeholder, will be overridden
             intents=intents,
             help_command=None,
             case_insensitive=True,
@@ -18,6 +18,25 @@ class WingsForMyself(commands.Bot):
         self.snipe_cache = {}
         self.esnipe_cache = {}
         self.start_time = time.time()
+
+    async def get_prefix(self, message):
+        """Return the guild‑specific prefix, fall back to ',,'."""
+        if not message.guild:
+            return commands.when_mentioned_or(",,")(self, message)
+
+        try:
+            from systems.database import Database
+            db = Database()
+            config = await db.fetch(
+                "SELECT prefix FROM guild_config WHERE guild_id=?",
+                (message.guild.id,)
+            )
+            await db.close()
+            prefix = config['prefix'] if config and config['prefix'] else ",,"
+        except:
+            prefix = ",,"
+
+        return commands.when_mentioned_or(prefix)(self, message)
 
     async def setup_hook(self):
         from systems.database import Database
