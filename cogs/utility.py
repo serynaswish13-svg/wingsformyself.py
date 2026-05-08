@@ -355,6 +355,16 @@ class Utility(commands.Cog):
             "Webhooks": {"color": Colors.WEBHOOK, "description": "Webhook manager.", "commands": [
                 ("webhook", "UI panel", "`,,webhook`"), ("whcreate/whsend", "Quick commands", "`,,whcreate name`")
             ]},
+            "Audiomack": {"color": Colors.PRIMARY, "description": "Music scrobbling.", "commands": [
+                ("scrobble am/sc/sp", "Scrobble a song", "`,,scrobble am Song by Artist`"),
+                ("np [@user]", "Now playing (Spotify)", "`,,np`"),
+                ("recent [@user]", "Recent scrobbles", "`,,recent`"),
+                ("topsongs [@user]", "Top songs", "`,,topsongs week`"),
+                ("scrobbles [@user]", "Scrobble stats", "`,,scrobbles`"),
+                ("topscrobblers", "Leaderboard", "`,,topscrobblers`"),
+                ("battle @user", "Music taste battle", "`,,battle @user`"),
+                ("search am/sc/sp", "Search platforms", "`,,search sp Drake`")
+            ]},
             "Other": {"color": Colors.PRIMARY, "description": "Utility.", "commands": [
                 ("snipe/es", "Deleted/edited msgs", "`,,snipe`"), ("afk", "AFK status", "`,,afk reason`"),
                 ("dashboard", "Web panel", "`,,dashboard`"), ("embed", "JSON embed", "`,,embed <json>`")

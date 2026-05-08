@@ -215,6 +215,7 @@ def commands_page():
         "Utility": [("ping","Latency"),("afk <reason>","AFK"),("dashboard","Web panel"),("snipe/es","Snipe")],
         "Automod": [("automod nsfw/spam/caps/links/invites on/off","Filter toggles")],
         "Vanity": [("v code <text>","Set code"),("v role @role","Reward role"),("v scan","Manual scan")],
+        "Audiomack": [("scrobble am/sc/sp <song>","Scrobble song"),("np [@user]","Now playing"),("recent [@user]","Recent scrobbles"),("topsongs [@user]","Top songs"),("scrobbles [@user]","Stats"),("topscrobblers","Leaderboard"),("battle @user","Music battle")],
     }
     html = ""
     for cat, cmds in cats.items():
@@ -227,7 +228,7 @@ def commands_page():
 def about_page():
     return render("about", """
     <h1>About</h1>
-    <div class="card"><h2>What is WingsForMyself?</h2><p>A powerful Discord bot by <strong>@l_tters</strong> — moderation, leveling, economy, voice, automod, vanity, and a full web dashboard.</p></div>
+    <div class="card"><h2>What is WingsForMyself?</h2><p>A powerful Discord bot by <strong>@l_tters</strong> — moderation, leveling, economy, voice, automod, vanity, audiomack scrobbling, and a full web dashboard.</p></div>
     <div class="card"><h2>Support</h2><p>Server: <a href="https://discord.gg/xtcy" class="btn btn-primary btn-sm">Join</a></p><p>Contact: <strong>@l_tters</strong></p></div>
     """, get_user())
 
@@ -279,7 +280,7 @@ def user_dashboard(user):
     return render("dashboard", content, user)
 
 # ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT
+#  SERVER MANAGEMENT (FULL WITH CUSTOM MESSAGES)
 # ═══════════════════════════════════════════════════════════════════
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
@@ -298,22 +299,34 @@ def manage_page(bot, guild_id, message=""):
         vanity_strict = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='vanity_strict'", (guild_id,))
         spam_th = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_threshold'", (guild_id,))
         spam_act = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_action'", (guild_id,))
+        spam_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_warning'", (guild_id,))
         caps_th = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_threshold'", (guild_id,))
+        caps_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_warning'", (guild_id,))
+        links_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='links_warning'", (guild_id,))
+        invites_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='invites_warning'", (guild_id,))
+        blacklist_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_warning'", (guild_id,))
+        nsfw_punish = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='nsfw_punish'", (guild_id,))
+        nsfw_warn = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='nsfw_warning'", (guild_id,))
+        nsfw_dur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='nsfw_mute_duration'", (guild_id,))
         bl_words = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
         auto_ch = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (guild_id,))
         modlogs = await db.fetchall("SELECT action,user_id,moderator_id,reason,timestamp FROM modlogs WHERE guild_id=? ORDER BY timestamp DESC LIMIT 50", (guild_id,))
         rr_data = await db.fetchall("SELECT message_id,emoji,role_id FROM reaction_role_emojis WHERE message_id IN (SELECT message_id FROM reaction_roles WHERE guild_id=?)", (guild_id,))
         await db.close()
         return (config, lc, vc, vanity_en, vanity_code, vanity_role, vanity_ch, vanity_strict,
-                spam_th, spam_act, caps_th, bl_words, auto_ch, modlogs, rr_data)
+                spam_th, spam_act, spam_warn, caps_th, caps_warn, links_warn, invites_warn, blacklist_warn,
+                nsfw_punish, nsfw_warn, nsfw_dur, bl_words, auto_ch, modlogs, rr_data)
 
     data = run_on_loop(fetch())
     (config, lc, vc, vanity_en, vanity_code, vanity_role, vanity_ch, vanity_strict,
-     spam_th, spam_act, caps_th, bl_words, auto_ch, modlogs, rr_data) = data
+     spam_th, spam_act, spam_warn, caps_th, caps_warn, links_warn, invites_warn, blacklist_warn,
+     nsfw_punish, nsfw_warn, nsfw_dur, bl_words, auto_ch, modlogs, rr_data) = data
 
     prefix = config['prefix'] if config and config['prefix'] else ",,"
     def on(v): return "selected" if v else ""
     def off(v): return "selected" if not v else ""
+    def val(row, default=""): return row['value'] if row else default
+    def sel(row, match): return "selected" if (row and row['value'] == match) else ""
 
     ch_opts = lambda sid=0: "".join(f'<option value="{ch.id}" {"selected" if ch.id==sid else ""}>{ch.name}</option>' for ch in guild.text_channels)
     vc_opts = lambda sid=0: "".join(f'<option value="{ch.id}" {"selected" if ch.id==sid else ""}>{ch.name}</option>' for ch in guild.voice_channels)
@@ -332,6 +345,7 @@ def manage_page(bot, guild_id, message=""):
 
     bl_words_val = bl_words['value'] if bl_words else ""
     bl_list = [w.strip() for w in bl_words_val.split(',') if w.strip()] if bl_words_val else []
+    bl_badges = ', '.join(f'<span class="badge">{w} <a href="/manage/{guild_id}/remove_word/{w}" style="color:var(--red);text-decoration:none;">&times;</a></span>' for w in bl_list) if bl_list else '<span style="color:var(--muted)">None</span>'
 
     msg_html = f'<div class="msg">{message}</div>' if message else ""
 
@@ -374,18 +388,31 @@ def manage_page(bot, guild_id, message=""):
 
     <div class="tab-pane" id="tab-automod">
         <form method="POST" class="form-row"><label>NSFW Filter</label><select name="nsfw"><option value="on" {on(config and config['automod_nsfw'])}>On</option><option value="off" {off(config and config['automod_nsfw'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="nsfw"></form>
+        <form method="POST" class="form-row"><label>NSFW Punishment</label><select name="nsfw_punish"><option value="delete" {sel(nsfw_punish,'delete')}>Delete</option><option value="mute" {sel(nsfw_punish,'mute')}>Mute</option><option value="kick" {sel(nsfw_punish,'kick')}>Kick</option><option value="ban" {sel(nsfw_punish,'ban')}>Ban</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="nsfw_punish"></form>
+        <form method="POST" class="form-row"><label>NSFW Warning</label><input name="nsfw_warning" value="{val(nsfw_warn)}" placeholder="NSFW/gore blocked."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="nsfw_warning"></form>
+        <form method="POST" class="form-row"><label>NSFW Mute Duration</label><input name="nsfw_duration" value="{val(nsfw_dur,'1h')}" placeholder="1h"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="nsfw_duration"></form>
+        <hr>
         <form method="POST" class="form-row"><label>Spam Filter</label><select name="spam"><option value="on" {on(config and config['automod_spam'])}>On</option><option value="off" {off(config and config['automod_spam'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam"></form>
-        <form method="POST" class="form-row"><label>Spam Threshold</label><input name="spam_threshold" value="{spam_th['value'] if spam_th else '5'}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam_threshold"></form>
-        <form method="POST" class="form-row"><label>Spam Action</label><select name="spam_action"><option value="delete" {on(spam_act and spam_act['value']=='delete')}>Delete</option><option value="mute" {on(spam_act and spam_act['value']=='mute')}>Mute</option><option value="kick" {on(spam_act and spam_act['value']=='kick')}>Kick</option><option value="ban" {on(spam_act and spam_act['value']=='ban')}>Ban</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam_action"></form>
+        <form method="POST" class="form-row"><label>Spam Threshold</label><input name="spam_threshold" value="{val(spam_th,'5')}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam_threshold"></form>
+        <form method="POST" class="form-row"><label>Spam Action</label><select name="spam_action"><option value="delete" {sel(spam_act,'delete')}>Delete</option><option value="mute" {sel(spam_act,'mute')}>Mute</option><option value="kick" {sel(spam_act,'kick')}>Kick</option><option value="ban" {sel(spam_act,'ban')}>Ban</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam_action"></form>
+        <form method="POST" class="form-row"><label>Spam Warning</label><input name="spam_warning" value="{val(spam_warn)}" placeholder="Stop spamming."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="spam_warning"></form>
+        <hr>
         <form method="POST" class="form-row"><label>Caps Filter</label><select name="caps"><option value="on" {on(config and config['automod_caps'])}>On</option><option value="off" {off(config and config['automod_caps'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="caps"></form>
-        <form method="POST" class="form-row"><label>Caps Threshold</label><input name="caps_threshold" value="{caps_th['value'] if caps_th else '10'}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="caps_threshold"></form>
+        <form method="POST" class="form-row"><label>Caps Threshold</label><input name="caps_threshold" value="{val(caps_th,'10')}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="caps_threshold"></form>
+        <form method="POST" class="form-row"><label>Caps Warning</label><input name="caps_warning" value="{val(caps_warn)}" placeholder="Too many caps."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="caps_warning"></form>
+        <hr>
         <form method="POST" class="form-row"><label>Link Filter</label><select name="links"><option value="on" {on(config and config['automod_links'])}>On</option><option value="off" {off(config and config['automod_links'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="links"></form>
+        <form method="POST" class="form-row"><label>Link Warning</label><input name="links_warning" value="{val(links_warn)}" placeholder="Links not allowed."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="links_warning"></form>
+        <hr>
         <form method="POST" class="form-row"><label>Invite Filter</label><select name="invites"><option value="on" {on(config and config['automod_invites'])}>On</option><option value="off" {off(config and config['automod_invites'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="invites"></form>
+        <form method="POST" class="form-row"><label>Invite Warning</label><input name="invites_warning" value="{val(invites_warn)}" placeholder="Invites not allowed."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="invites_warning"></form>
+        <hr>
         <form method="POST" class="form-row"><label>Blacklist</label><select name="blacklist"><option value="on" {on(config and config['automod_blacklist'])}>On</option><option value="off" {off(config and config['automod_blacklist'])}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="blacklist"></form>
-        <form method="POST" class="form-row"><label>Monitored Channels</label><input name="automod_channels" value="{auto_ch['value'] if auto_ch else ''}" placeholder="Channel IDs, comma separated"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="automod_channels"></form>
+        <form method="POST" class="form-row"><label>Blacklist Warning</label><input name="blacklist_warning" value="{val(blacklist_warn)}" placeholder="That word is blacklisted."><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="blacklist_warning"></form>
+        <form method="POST" class="form-row"><label>Monitored Channels</label><input name="automod_channels" value="{val(auto_ch)}" placeholder="Channel IDs, comma separated"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="automod_channels"></form>
         <hr>
         <h3>Blacklisted Words</h3>
-        <div style="margin-bottom:1rem;">{', '.join(f'<span class="badge">{w} <a href="/manage/{guild_id}/remove_word/{w}" style="color:var(--red);text-decoration:none;">&times;</a></span>' for w in bl_list) if bl_list else '<span style="color:var(--muted)">None</span>'}</div>
+        <div style="margin-bottom:1rem;">{bl_badges}</div>
         <form method="POST" action="/manage/{guild_id}/add_word" class="form-row">
             <input name="word" placeholder="word to blacklist"><button class="btn btn-primary btn-sm">Add</button>
         </form>
@@ -393,7 +420,7 @@ def manage_page(bot, guild_id, message=""):
 
     <div class="tab-pane" id="tab-vanity">
         <form method="POST" class="form-row"><label>Enabled</label><select name="vanity_enabled"><option value="on" {on(vanity_en and vanity_en['value']=='1')}>On</option><option value="off" {off(vanity_en and vanity_en['value']=='1')}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_enabled"></form>
-        <form method="POST" class="form-row"><label>Vanity Code</label><input name="vanity_code" value="{vanity_code['value'] if vanity_code else ''}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_code"></form>
+        <form method="POST" class="form-row"><label>Vanity Code</label><input name="vanity_code" value="{val(vanity_code)}"><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_code"></form>
         <form method="POST" class="form-row"><label>Reward Role</label><select name="vanity_role">{role_opts(int(vanity_role['value']) if vanity_role else 0)}</select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_role"></form>
         <form method="POST" class="form-row"><label>Log Channel</label><select name="vanity_channel">{ch_opts(int(vanity_ch['value']) if vanity_ch else 0)}</select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_channel"></form>
         <form method="POST" class="form-row"><label>Strict Mode</label><select name="vanity_strict"><option value="on" {on(vanity_strict and vanity_strict['value']=='1')}>On</option><option value="off" {off(vanity_strict and vanity_strict['value']=='1')}>Off</option></select><button class="btn btn-primary btn-sm">Save</button><input type="hidden" name="action" value="vanity_strict"></form>
@@ -530,9 +557,17 @@ def manage_route(guild_id):
                 elif action == 'level_message': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
                 elif action == 'dm': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
                 elif action in ('nsfw','spam','caps','links','invites','blacklist'): await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
+                elif action == 'nsfw_punish': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_punish',request.form.get('nsfw_punish','delete')))
+                elif action == 'nsfw_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_warning',request.form.get('nsfw_warning','')))
+                elif action == 'nsfw_duration': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_mute_duration',request.form.get('nsfw_duration','1h')))
                 elif action == 'spam_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
                 elif action == 'spam_action': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
+                elif action == 'spam_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_warning',request.form.get('spam_warning','')))
                 elif action == 'caps_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))
+                elif action == 'caps_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_warning',request.form.get('caps_warning','')))
+                elif action == 'links_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'links_warning',request.form.get('links_warning','')))
+                elif action == 'invites_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'invites_warning',request.form.get('invites_warning','')))
+                elif action == 'blacklist_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_warning',request.form.get('blacklist_warning','')))
                 elif action == 'automod_channels': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'automod_channels',request.form.get('automod_channels','')))
                 elif action == 'vc_creator': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,creator_channel_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_creator',0))))
                 elif action == 'vc_category': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,category_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_category',0))))
