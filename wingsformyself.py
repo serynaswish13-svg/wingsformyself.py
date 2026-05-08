@@ -65,6 +65,7 @@ class WingsForMyself(commands.Bot):
             "cogs.activity",
             "cogs.reactions",
             "cogs.vanity",
+            "cogs.audiomack",
         ]
         for cog in cogs:
             try:
