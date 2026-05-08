@@ -43,10 +43,9 @@ class VCPanelView(View):
         if not await self._check_owner(interaction, "vc_mute"): return
         ch = self._get_channel(interaction.guild)
         if not ch: return await interaction.response.send_message("VC deleted.", ephemeral=True)
-        c = sum(1 for m in ch.members if m.id != self.owner_id and not (setattr(m, 'edit', None) or True))
         for m in ch.members:
             if m.id != self.owner_id:
-                try: await m.edit(mute=True); c = c
+                try: await m.edit(mute=True)
                 except: pass
         await interaction.response.send_message(f"Muted members.", ephemeral=True)
 
@@ -214,19 +213,20 @@ class Voice(commands.Cog):
             except: pass
             await asyncio.sleep(30)
 
-        @commands.Cog.listener()
-        async def on_voice_state_update(self, member, before, after):
-        if not after.channel: return
+    @commands.Cog.listener()
+    async def on_voice_state_update(self, member, before, after):
+        if not after.channel: 
+            return
         db = Database()
         cfg = await db.fetch("SELECT * FROM vc_config WHERE guild_id=?", (member.guild.id,))
         await db.close()
-        if not cfg or not cfg['creator_channel_id'] or after.channel.id != cfg['creator_channel_id']: return
+        if not cfg or not cfg['creator_channel_id'] or after.channel.id != cfg['creator_channel_id']: 
+            return
         
         cat = member.guild.get_channel(cfg['category_id']) or after.channel.category
         name = (cfg['default_name'] or "{user}'s VC").replace("{user}", member.display_name)[:100]
         
         try:
-            # Create the voice channel
             ch = await member.guild.create_voice_channel(
                 name=name,
                 category=cat,
@@ -240,10 +240,8 @@ class Voice(commands.Cog):
             )
             await member.move_to(ch)
             
-            # Save to database
             db = Database()
             
-            # Always create a text channel for the panel
             text_ch_name = f"vc-{member.display_name.lower().replace(' ', '-')[:50]}"
             text_ch = await member.guild.create_text_channel(
                 name=text_ch_name,
@@ -251,7 +249,7 @@ class Voice(commands.Cog):
                 topic=f"Control panel for {member.display_name}'s VC",
                 overwrites={
                     member.guild.default_role: discord.PermissionOverwrite(
-                        read_messages=True, send_messages=False  # Everyone can see, only owner can use buttons
+                        read_messages=True, send_messages=False
                     ),
                     member: discord.PermissionOverwrite(
                         read_messages=True, send_messages=True
@@ -259,7 +257,6 @@ class Voice(commands.Cog):
                 }
             )
             
-            # Post the interactive panel once
             view = VCPanelView(self.bot, ch.id, member.id)
             embed = discord.Embed(
                 title=f"🍃 {member.display_name}'s VC",
@@ -272,7 +269,6 @@ class Voice(commands.Cog):
             
             await text_ch.send(embed=embed, view=view)
             
-            # Save both channel IDs
             await db.execute(
                 "INSERT INTO temp_vc_channels (guild_id, channel_id, owner_id, text_channel_id, category_id) VALUES (?,?,?,?,?)",
                 (member.guild.id, ch.id, member.id, text_ch.id, cat.id if cat else None)

@@ -823,7 +823,7 @@ class Moderation(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Custom `{rule_type}` message set for {channel.mention}.", ephemeral=True)
 
-    @automod.command(name="show")
+       @automod.command(name="show")
     async def am_show(self, ctx):
         db = Database()
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
@@ -846,5 +846,6 @@ class Moderation(commands.Cog):
         embed.add_field(name="Channels", value=ch['value'] if ch else "All")
         await ctx.send(embed=embed, ephemeral=True)
 
-        async def setup(bot):
-            await bot.add_cog(Moderation(bot))
+
+async def setup(bot):
+    await bot.add_cog(Moderation(bot)) 
