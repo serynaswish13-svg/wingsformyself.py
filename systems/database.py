@@ -37,6 +37,8 @@ class Database:
                 boost_channel INTEGER,
                 boost_message TEXT DEFAULT '{user.mention} just boosted {server}!',
                 muted_role_id INTEGER,
+                image_muted_role_id INTEGER,
+                strip_roles_on_jail INTEGER DEFAULT 0,
                 automod_spam INTEGER DEFAULT 0,
                 automod_caps INTEGER DEFAULT 0,
                 automod_links INTEGER DEFAULT 0,
@@ -96,7 +98,16 @@ class Database:
                 reason TEXT,
                 jailed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 release_at DATETIME,
-                jail_role_id INTEGER NOT NULL
+                jail_role_id INTEGER NOT NULL,
+                jail_channel_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS jailed_roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                UNIQUE(user_id, guild_id, role_id)
             );
 
             CREATE TABLE IF NOT EXISTS fake_permissions (
@@ -213,6 +224,7 @@ class Database:
                 channel_id INTEGER NOT NULL,
                 owner_id INTEGER NOT NULL,
                 text_channel_id INTEGER,
+                panel_message_id INTEGER,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 category_id INTEGER
             );
@@ -220,11 +232,12 @@ class Database:
             CREATE TABLE IF NOT EXISTS vc_config (
                 guild_id INTEGER PRIMARY KEY,
                 creator_channel_id INTEGER,
+                panel_channel_id INTEGER,
                 category_id INTEGER,
                 default_name TEXT DEFAULT "{user}'s VC",
                 default_limit INTEGER DEFAULT 0,
                 create_text_channel INTEGER DEFAULT 0,
-                inactive_timeout INTEGER DEFAULT 300,
+                inactive_timeout INTEGER DEFAULT 1,
                 locked_role_id INTEGER
             );
 
@@ -409,6 +422,65 @@ class Database:
                 artist TEXT,
                 platform TEXT DEFAULT 'am',
                 scrobbled_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- GIVEAWAY TABLES
+            CREATE TABLE IF NOT EXISTS giveaways (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER,
+                prize TEXT NOT NULL,
+                winners_count INTEGER DEFAULT 1,
+                required_role_id INTEGER,
+                ends_at TIMESTAMP NOT NULL,
+                active INTEGER DEFAULT 1,
+                created_by INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                ended_at TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS giveaway_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                giveaway_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                entered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(giveaway_id, user_id)
+            );
+
+            -- SCHEDULED MESSAGES TABLE
+            CREATE TABLE IF NOT EXISTS scheduled_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                time TEXT NOT NULL,
+                content TEXT NOT NULL,
+                days TEXT,
+                is_embed INTEGER DEFAULT 0,
+                active INTEGER DEFAULT 1,
+                last_run TIMESTAMP,
+                created_by INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- USER STATS TABLES
+            CREATE TABLE IF NOT EXISTS user_stats (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                messages INTEGER DEFAULT 0,
+                voice_time INTEGER DEFAULT 0,
+                xp INTEGER DEFAULT 0,
+                level INTEGER DEFAULT 1,
+                last_active TIMESTAMP,
+                PRIMARY KEY (user_id, guild_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS voice_sessions (
+                user_id INTEGER NOT NULL,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                join_time TIMESTAMP NOT NULL,
+                PRIMARY KEY (user_id, guild_id)
             );
             """
             await conn.executescript(schema)
