@@ -56,27 +56,22 @@ class Moderation(commands.Cog):
 
     async def check_message_for_nsfw(self, message):
         """Comprehensive NSFW/gore check for message content, attachments, and embeds"""
-        # Check text content
         content_lower = message.content.lower()
         for keyword in NSFW_KEYWORDS:
             if keyword in content_lower:
                 return True, f"Keyword: {keyword}"
         
-        # Check attachments (images, videos, files)
         if message.attachments:
             for attachment in message.attachments:
-                # Check URL pattern first (fast)
                 is_nsfw, keyword = await self.is_nsfw_url(attachment.url)
                 if is_nsfw:
                     return True, f"Attachment URL: {keyword}"
                 
-                # Check image content if it's an image (slower but more accurate)
                 if attachment.content_type and attachment.content_type.startswith('image/'):
                     is_nsfw, confidence = await self.scan_image_for_nsfw(attachment.url)
-                    if is_nsfw and confidence > 0.6:  # 60% confidence threshold
+                    if is_nsfw and confidence > 0.6:
                         return True, f"Image content ({confidence:.0%} confidence)"
         
-        # Check embeds (links with previews)
         if message.embeds:
             for embed in message.embeds:
                 if embed.url:
@@ -101,22 +96,39 @@ class Moderation(commands.Cog):
                     guild = self.bot.get_guild(r[1])
                     if guild:
                         member = guild.get_member(r[2])
-                        role = guild.get_role(r[6])
-                        if member and role:
-                            try: await member.remove_roles(role, reason="Jail sentence expired")
-                            except: pass
+                        jail_role = guild.get_role(r[6])
+                        if member and jail_role:
+                            try:
+                                await member.remove_roles(jail_role, reason="Jail sentence expired")
+                                # Restore original roles if configured
+                                config = await db.fetch("SELECT strip_roles_on_jail FROM guild_config WHERE guild_id=?", (guild.id,))
+                                if config and config.get('strip_roles_on_jail'):
+                                    saved_roles = await db.fetchall("SELECT role_id FROM jailed_roles WHERE user_id=? AND guild_id=?", (member.id, guild.id))
+                                    for role_data in saved_roles:
+                                        role = guild.get_role(role_data['role_id'])
+                                        if role and role not in member.roles:
+                                            try:
+                                                await member.add_roles(role, reason="Restored after jail")
+                                            except:
+                                                pass
+                                    await db.execute("DELETE FROM jailed_roles WHERE user_id=? AND guild_id=?", (member.id, guild.id))
+                            except:
+                                pass
+                            
                             jail_channel_id = r[7] if len(r) > 7 else None
                             if not jail_channel_id:
                                 config = await db.fetch("SELECT jail_channel_id FROM guild_config WHERE guild_id=?", (guild.id,))
                                 jail_channel_id = config[0] if config else None
+                            
                             if jail_channel_id:
                                 jail_channel = guild.get_channel(jail_channel_id)
                                 if jail_channel:
-                                    embed = discord.Embed(title="Auto-Unjailed", description=f"{member.mention} was automatically released (sentence expired).", color=Colors.SUCCESS, timestamp=datetime.utcnow())
+                                    embed = discord.Embed(title="🍃 Auto-Unjailed", description=f"{member.mention} was automatically released (sentence expired).", color=Colors.SUCCESS, timestamp=datetime.utcnow())
                                     await jail_channel.send(embed=embed)
                     await db.execute("DELETE FROM jailed_users WHERE id=?", (r[0],))
                 await db.close()
-            except Exception as e: print(f"Jail check error: {e}")
+            except Exception as e:
+                print(f"Jail check error: {e}")
             await asyncio.sleep(30)
 
     # ========== SNIPE CACHES ==========
@@ -134,6 +146,92 @@ class Moderation(commands.Cog):
         if after.channel.id not in cache: cache[after.channel.id] = deque(maxlen=20)
         cache[after.channel.id].appendleft({"author": before.author, "before": before.content, "after": after.content, "timestamp": datetime.utcnow()})
 
+    # ========== MUTE/ROLE SETUP HELPERS ==========
+    async def setup_mute_roles(self, guild):
+        """Setup reaction mute and image mute roles with proper permissions"""
+        db = Database()
+        config = await db.fetch("SELECT muted_role_id, image_muted_role_id FROM guild_config WHERE guild_id=?", (guild.id,))
+        
+        # Reaction Mute Role (cannot send messages)
+        rmute_role = None
+        if config and config.get('muted_role_id'):
+            rmute_role = guild.get_role(config['muted_role_id'])
+        
+        if not rmute_role:
+            rmute_role = await guild.create_role(name="Reaction Muted", reason="Auto-created mute role")
+            # Apply permissions to all channels
+            for channel in guild.channels:
+                try:
+                    await channel.set_permissions(rmute_role, send_messages=False, add_reactions=False, speak=False)
+                except:
+                    pass
+            await db.execute("UPDATE guild_config SET muted_role_id=? WHERE guild_id=?", (rmute_role.id, guild.id))
+        
+        # Image Mute Role (cannot send images/embeds)
+        imute_role = None
+        if config and config.get('image_muted_role_id'):
+            imute_role = guild.get_role(config['image_muted_role_id'])
+        
+        if not imute_role:
+            imute_role = await guild.create_role(name="Image Muted", reason="Auto-created image mute role")
+            # Apply permissions to all channels
+            for channel in guild.channels:
+                try:
+                    await channel.set_permissions(imute_role, attach_files=False, embed_links=False)
+                except:
+                    pass
+            await db.execute("UPDATE guild_config SET image_muted_role_id=? WHERE guild_id=?", (imute_role.id, guild.id))
+        
+        await db.close()
+        return rmute_role, imute_role
+
+    async def setup_jail(self, guild):
+        """Setup jail role and channel with proper isolation"""
+        db = Database()
+        config = await db.fetch("SELECT jail_role_id, jail_channel_id, strip_roles_on_jail FROM guild_config WHERE guild_id=?", (guild.id,))
+        
+        # Jail Role
+        jail_role = None
+        if config and config.get('jail_role_id'):
+            jail_role = guild.get_role(config['jail_role_id'])
+        
+        if not jail_role:
+            jail_role = await guild.create_role(name="Jailed", reason="Auto-created jail role", color=discord.Color.dark_red())
+            await db.execute("UPDATE guild_config SET jail_role_id=? WHERE guild_id=?", (jail_role.id, guild.id))
+        
+        # Apply jail role permissions to ALL channels (deny everything except jail channel)
+        jail_channel = None
+        if config and config.get('jail_channel_id'):
+            jail_channel = guild.get_channel(config['jail_channel_id'])
+        
+        if not jail_channel:
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False),
+                jail_role: discord.PermissionOverwrite(read_messages=True, send_messages=True)
+            }
+            jail_channel = await guild.create_text_channel(
+                "jail",
+                overwrites=overwrites,
+                reason="Auto-created jail channel",
+                topic="🍃 Users jailed here - only jailed users can see/send messages"
+            )
+            await db.execute("UPDATE guild_config SET jail_channel_id=? WHERE guild_id=?", (jail_channel.id, guild.id))
+        
+        # Update channel permissions
+        await jail_channel.set_permissions(guild.default_role, read_messages=False, send_messages=False)
+        await jail_channel.set_permissions(jail_role, read_messages=True, send_messages=True)
+        
+        # Deny jail role permissions in ALL other channels
+        for channel in guild.channels:
+            if channel.id != jail_channel.id:
+                try:
+                    await channel.set_permissions(jail_role, send_messages=False, add_reactions=False, read_messages=False, view_channel=False)
+                except:
+                    pass
+        
+        await db.close()
+        return jail_role, jail_channel
+
     # ========== MAIN ON_MESSAGE WITH NSFW SCANNING ==========
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -144,47 +242,46 @@ class Moderation(commands.Cog):
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (message.guild.id,))
         if not config: await db.close(); return
         
+        # Check if user is jailed - prevent messages outside jail channel
+        jail_role_id = config.get('jail_role_id')
+        if jail_role_id:
+            jail_role = message.guild.get_role(jail_role_id)
+            if jail_role and jail_role in message.author.roles:
+                jail_channel_id = config.get('jail_channel_id')
+                if not jail_channel_id or message.channel.id != jail_channel_id:
+                    try:
+                        await message.delete()
+                        await message.author.send(f"🍃 You are jailed and can only speak in the jail channel.")
+                    except:
+                        pass
+                    await db.close()
+                    return
+        
         monitored = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (message.guild.id,))
         if monitored and monitored['value']:
             allowed = [int(c.strip()) for c in monitored['value'].split(',') if c.strip().isdigit()]
             if allowed and message.channel.id not in allowed: await db.close(); return
         
-        # ===== NSFW/GORE DETECTION (with image scanning) =====
+        # ===== NSFW/GORE DETECTION =====
         if config.get('automod_nsfw', 0):
             is_violation, reason = await self.check_message_for_nsfw(message)
-            
             if is_violation:
                 try:
                     await message.delete()
-                    await message.channel.send(
-                        f"{message.author.mention} 🚫 NSFW/gore content is not allowed here.\nReason: {reason}",
-                        delete_after=8
-                    )
+                    await message.channel.send(f"{message.author.mention} 🚫 NSFW/gore content is not allowed.\nReason: {reason}", delete_after=8)
                     await self._log_automod(message.guild, message.author, f"NSFW/gore: {reason}")
-                    
-                    # Get and apply punishment
                     punish_action = await self._get_nsfw_punishment(message.guild.id)
-                    
                     if punish_action == "mute":
                         duration = await self._get_nsfw_duration(message.guild.id)
                         secs = parse_duration(duration) if duration else 3600
-                        await message.author.timeout(
-                            discord.utils.utcnow() + timedelta(seconds=secs),
-                            reason=f"NSFW/gore content: {reason}"
-                        )
+                        await message.author.timeout(discord.utils.utcnow() + timedelta(seconds=secs), reason=f"NSFW/gore content: {reason}")
                         await message.channel.send(f"{message.author.mention} has been muted for {format_duration(secs)}.", delete_after=5)
                     elif punish_action == "kick":
                         await message.author.kick(reason=f"NSFW/gore content: {reason}")
-                        await message.channel.send(f"{message.author.mention} has been kicked.", delete_after=5)
                     elif punish_action == "ban":
                         await message.author.ban(reason=f"NSFW/gore content: {reason}", delete_message_days=1)
-                        await message.channel.send(f"{message.author.mention} has been banned.", delete_after=5)
-                        
-                except discord.Forbidden:
+                except:
                     pass
-                except Exception as e:
-                    print(f"NSFW action error: {e}")
-                
                 await db.close()
                 return
         
@@ -394,51 +491,55 @@ class Moderation(commands.Cog):
     @commands.hybrid_command(name="rmute")
     @commands.has_permissions(manage_roles=True)
     async def rmute(self, ctx, user: discord.Member, *, reason: str="No reason"):
+        """Reaction mute - prevents sending messages using a role"""
         if not await self._check(ctx, user, "rmute"): return
-        db = Database()
-        config = await db.fetch("SELECT muted_role_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        role = ctx.guild.get_role(config[0]) if config and config[0] else None
-        if not role:
-            role = await ctx.guild.create_role(name="Reaction Muted", permissions=discord.Permissions.none())
-            for ch in ctx.guild.channels:
-                try: await ch.set_permissions(role, add_reactions=False)
-                except: pass
-            await db.execute("UPDATE guild_config SET muted_role_id=? WHERE guild_id=?", (role.id, ctx.guild.id))
-        await user.add_roles(role, reason=f"Reaction muted by {ctx.author}: {reason}")
-        await db.close()
+        
+        rmute_role, _ = await self.setup_mute_roles(ctx.guild)
+        
+        if rmute_role in user.roles:
+            return await ctx.send(f"{user.mention} is already reaction muted.", ephemeral=True)
+        
+        await user.add_roles(rmute_role, reason=f"Reaction muted by {ctx.author}: {reason}")
         await self.bot.logging.log_mod_action(ctx.guild, "rmute", user, ctx.author, reason)
         await ctx.send(f"🍃 Reaction muted {user.mention}.")
 
     @commands.hybrid_command(name="unrmute")
     @commands.has_permissions(manage_roles=True)
     async def unrmute(self, ctx, user: discord.Member):
-        db = Database()
-        config = await db.fetch("SELECT muted_role_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        if config and config[0]:
-            role = ctx.guild.get_role(config[0])
-            if role and role in user.roles: await user.remove_roles(role, reason=f"Unmuted by {ctx.author}")
-        await db.close()
+        """Remove reaction mute"""
+        rmute_role, _ = await self.setup_mute_roles(ctx.guild)
+        
+        if rmute_role not in user.roles:
+            return await ctx.send(f"{user.mention} is not reaction muted.", ephemeral=True)
+        
+        await user.remove_roles(rmute_role, reason=f"Unmuted by {ctx.author}")
         await ctx.send(f"🍃 Reaction unmuted {user.mention}.")
 
     @commands.hybrid_command(name="imute")
     @commands.has_permissions(manage_roles=True)
     async def imute(self, ctx, user: discord.Member, *, reason: str="No reason"):
+        """Image mute - prevents sending images/embeds using a role"""
         if not await self._check(ctx, user, "imute"): return
-        role = discord.utils.get(ctx.guild.roles, name="Image Muted")
-        if not role:
-            role = await ctx.guild.create_role(name="Image Muted", permissions=discord.Permissions.none())
-            for ch in ctx.guild.channels:
-                try: await ch.set_permissions(role, attach_files=False, embed_links=False)
-                except: pass
-        await user.add_roles(role, reason=f"Image muted by {ctx.author}: {reason}")
+        
+        _, imute_role = await self.setup_mute_roles(ctx.guild)
+        
+        if imute_role in user.roles:
+            return await ctx.send(f"{user.mention} is already image muted.", ephemeral=True)
+        
+        await user.add_roles(imute_role, reason=f"Image muted by {ctx.author}: {reason}")
         await self.bot.logging.log_mod_action(ctx.guild, "imute", user, ctx.author, reason)
         await ctx.send(f"🍃 Image muted {user.mention}.")
 
     @commands.hybrid_command(name="unimute")
     @commands.has_permissions(manage_roles=True)
     async def unimute(self, ctx, user: discord.Member):
-        role = discord.utils.get(ctx.guild.roles, name="Image Muted")
-        if role and role in user.roles: await user.remove_roles(role, reason=f"Unmuted by {ctx.author}")
+        """Remove image mute"""
+        _, imute_role = await self.setup_mute_roles(ctx.guild)
+        
+        if imute_role not in user.roles:
+            return await ctx.send(f"{user.mention} is not image muted.", ephemeral=True)
+        
+        await user.remove_roles(imute_role, reason=f"Unmuted by {ctx.author}")
         await ctx.send(f"🍃 Image unmuted {user.mention}.")
 
     @commands.hybrid_command(name="warn")
@@ -489,6 +590,7 @@ class Moderation(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
 
     @commands.hybrid_command(name="clearwarns")
+    @commands.has_permissions(manage_messages=True)
     async def clearwarns(self, ctx, user: discord.Member):
         db = Database()
         await db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?", (ctx.guild.id, user.id))
@@ -499,57 +601,147 @@ class Moderation(commands.Cog):
     @commands.hybrid_command(name="jail")
     @commands.has_permissions(manage_roles=True)
     async def jail(self, ctx, user: discord.Member, duration: str=None, *, reason: str="No reason"):
+        """Jail a user - they can only speak in the jail channel"""
         if not await self._check(ctx, user, "jail", "bypass_jail"): return
+        
         db = Database()
-        await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (ctx.guild.id,))
-        config = await db.fetch("SELECT jail_role_id, jail_channel_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        if not config or not config[0]: await db.close(); return await ctx.send("Jail not set up. Use `,,modsetup`.", ephemeral=True)
-        role = ctx.guild.get_role(config[0])
-        if not role: await db.close(); return await ctx.send("Jail role missing.", ephemeral=True)
-        await user.add_roles(role, reason=f"Jailed by {ctx.author}: {reason}")
-        release = None; dur_str = "Permanent"
+        
+        # Setup jail system
+        jail_role, jail_channel = await self.setup_jail(ctx.guild)
+        
+        # Check if already jailed
+        if jail_role in user.roles:
+            await db.close()
+            return await ctx.send(f"{user.mention} is already jailed.", ephemeral=True)
+        
+        # Get config for stripping roles
+        config = await db.fetch("SELECT strip_roles_on_jail FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+        strip_roles = config.get('strip_roles_on_jail') if config else False
+        
+        # Save original roles if strip is enabled
+        if strip_roles:
+            for role in user.roles:
+                if role.name != "@everyone" and not role.managed and role.id != jail_role.id:
+                    await db.execute("INSERT OR IGNORE INTO jailed_roles (user_id, guild_id, role_id) VALUES (?,?,?)", 
+                                   (user.id, ctx.guild.id, role.id))
+                    try:
+                        await user.remove_roles(role, reason=f"Jailed - stripping roles")
+                    except:
+                        pass
+        
+        # Add jail role
+        await user.add_roles(jail_role, reason=f"Jailed by {ctx.author}: {reason}")
+        
+        # Calculate release time
+        release = None
+        dur_str = "Permanent"
         if duration:
             secs = parse_duration(duration)
-            if secs: release = (datetime.utcnow()+timedelta(seconds=secs)).isoformat(); dur_str = format_duration(secs)
-        await db.execute("INSERT INTO jailed_users (guild_id,user_id,moderator_id,reason,release_at,jail_role_id) VALUES (?,?,?,?,?,?)", (ctx.guild.id, user.id, ctx.author.id, reason, release, role.id))
+            if secs:
+                release = (datetime.utcnow() + timedelta(seconds=secs)).isoformat()
+                dur_str = format_duration(secs)
+        
+        # Store jail record
+        await db.execute("""
+            INSERT INTO jailed_users (guild_id, user_id, moderator_id, reason, release_at, jail_role_id, jail_channel_id)
+            VALUES (?,?,?,?,?,?,?)
+        """, (ctx.guild.id, user.id, ctx.author.id, reason, release, jail_role.id, jail_channel.id))
+        
         await db.close()
-        try: await user.send(f"Jailed in {ctx.guild.name}. Duration: {dur_str}. Reason: {reason}")
-        except: pass
+        
+        # Move user to jail channel if they're in voice
+        if user.voice and user.voice.channel:
+            try:
+                await user.move_to(None, reason="Jailed - removed from voice")
+            except:
+                pass
+        
+        # Send DM to user
+        try:
+            await user.send(f"🍃 You have been jailed in **{ctx.guild.name}**.\nDuration: {dur_str}\nReason: {reason}\nYou can only speak in the jail channel.")
+        except:
+            pass
+        
+        # Log the action
         await self.bot.logging.log_mod_action(ctx.guild, "jail", user, ctx.author, reason, dur_str)
-        jail_ch = config[1] if len(config)>1 and config[1] else None
-        if jail_ch:
-            jc = ctx.guild.get_channel(jail_ch)
-            if jc:
-                embed = discord.Embed(title="User Jailed", color=Colors.JAIL, timestamp=datetime.utcnow())
-                embed.add_field(name="User", value=f"{user.mention} ({user.id})")
-                embed.add_field(name="Moderator", value=ctx.author.mention)
-                embed.add_field(name="Duration", value=dur_str)
-                embed.add_field(name="Reason", value=reason, inline=False)
-                embed.set_thumbnail(url=user.display_avatar.url)
-                await jc.send(embed=embed)
-        await ctx.send(f"🍃 Jailed {user.mention}. Duration: {dur_str}.")
+        
+        # Send embed to jail channel
+        embed = discord.Embed(title="🍃 User Jailed", color=Colors.JAIL, timestamp=datetime.utcnow())
+        embed.add_field(name="User", value=f"{user.mention} ({user.id})")
+        embed.add_field(name="Moderator", value=ctx.author.mention)
+        embed.add_field(name="Duration", value=dur_str)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        embed.set_thumbnail(url=user.display_avatar.url)
+        await jail_channel.send(embed=embed)
+        
+        await ctx.send(f"🍃 Jailed {user.mention}. Duration: {dur_str}. They can only speak in {jail_channel.mention}.", ephemeral=True)
 
     @commands.hybrid_command(name="unjail")
     @commands.has_permissions(manage_roles=True)
     async def unjail(self, ctx, user: discord.Member):
+        """Release a user from jail and restore their roles"""
         db = Database()
-        config = await db.fetch("SELECT jail_role_id, jail_channel_id FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        if config and config[0]:
-            role = ctx.guild.get_role(config[0])
-            if role and role in user.roles: await user.remove_roles(role, reason=f"Unjailed by {ctx.author}")
+        
+        # Get jail role
+        config = await db.fetch("SELECT jail_role_id, strip_roles_on_jail FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+        if not config or not config.get('jail_role_id'):
+            await db.close()
+            return await ctx.send("Jail system not set up.", ephemeral=True)
+        
+        jail_role = ctx.guild.get_role(config['jail_role_id'])
+        if not jail_role:
+            await db.close()
+            return await ctx.send("Jail role not found.", ephemeral=True)
+        
+        if jail_role not in user.roles:
+            await db.close()
+            return await ctx.send(f"{user.mention} is not jailed.", ephemeral=True)
+        
+        # Remove jail role
+        await user.remove_roles(jail_role, reason=f"Unjailed by {ctx.author}")
+        
+        # Restore original roles if configured
+        strip_roles = config.get('strip_roles_on_jail', False)
+        if strip_roles:
+            saved_roles = await db.fetchall("SELECT role_id FROM jailed_roles WHERE user_id=? AND guild_id=?", (user.id, ctx.guild.id))
+            for role_data in saved_roles:
+                role = ctx.guild.get_role(role_data['role_id'])
+                if role and role not in user.roles:
+                    try:
+                        await user.add_roles(role, reason="Restored after jail")
+                    except:
+                        pass
+            await db.execute("DELETE FROM jailed_roles WHERE user_id=? AND guild_id=?", (user.id, ctx.guild.id))
+        
+        # Delete jail record
         await db.execute("DELETE FROM jailed_users WHERE guild_id=? AND user_id=?", (ctx.guild.id, user.id))
+        
         await db.close()
+        
+        # Send DM
+        try:
+            await user.send(f"🍃 You have been unjailed from **{ctx.guild.name}**.")
+        except:
+            pass
+        
         await self.bot.logging.log_mod_action(ctx.guild, "unjail", user, ctx.author, "Released")
-        jail_ch = config[1] if config and len(config)>1 and config[1] else None
-        if jail_ch:
-            jc = ctx.guild.get_channel(jail_ch)
-            if jc:
-                embed = discord.Embed(title="User Unjailed", color=Colors.SUCCESS, timestamp=datetime.utcnow())
-                embed.add_field(name="User", value=f"{user.mention} ({user.id})")
-                embed.add_field(name="Moderator", value=ctx.author.mention)
-                embed.set_thumbnail(url=user.display_avatar.url)
-                await jc.send(embed=embed)
         await ctx.send(f"🍃 Unjailed {user.mention}.")
+
+    @commands.hybrid_command(name="jailtoggle")
+    @commands.has_permissions(administrator=True)
+    async def jailtoggle(self, ctx):
+        """Toggle whether jailed users have their roles stripped"""
+        db = Database()
+        config = await db.fetch("SELECT strip_roles_on_jail FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+        
+        current = config.get('strip_roles_on_jail') if config else False
+        new_value = not current
+        
+        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id, strip_roles_on_jail) VALUES (?,?)", 
+                        (ctx.guild.id, 1 if new_value else 0))
+        await db.close()
+        
+        await ctx.send(f"🍃 Jail role stripping: {'ON' if new_value else 'OFF'}. When ON, jailed users lose all roles except jail role.", ephemeral=True)
 
     # ========== CHANNEL TOOLS ==========
     @commands.hybrid_command(name="lock")
@@ -585,7 +777,9 @@ class Moderation(commands.Cog):
     async def lockall(self, ctx):
         count = 0
         for ch in ctx.guild.text_channels:
-            try: await ch.set_permissions(ctx.guild.default_role, send_messages=False); count += 1
+            try:
+                await ch.set_permissions(ctx.guild.default_role, send_messages=False)
+                count += 1
             except: pass
         await ctx.send(f"🍃 Locked {count} channels.")
 
@@ -594,7 +788,9 @@ class Moderation(commands.Cog):
     async def unlockall(self, ctx):
         count = 0
         for ch in ctx.guild.text_channels:
-            try: await ch.set_permissions(ctx.guild.default_role, send_messages=None); count += 1
+            try:
+                await ch.set_permissions(ctx.guild.default_role, send_messages=None)
+                count += 1
             except: pass
         await ctx.send(f"🍃 Unlocked {count} channels.")
 
@@ -603,7 +799,9 @@ class Moderation(commands.Cog):
     async def hideall(self, ctx):
         count = 0
         for ch in ctx.guild.text_channels:
-            try: await ch.set_permissions(ctx.guild.default_role, view_channel=False); count += 1
+            try:
+                await ch.set_permissions(ctx.guild.default_role, view_channel=False)
+                count += 1
             except: pass
         await ctx.send(f"🍃 Hidden {count} channels.")
 
@@ -612,7 +810,9 @@ class Moderation(commands.Cog):
     async def unhideall(self, ctx):
         count = 0
         for ch in ctx.guild.text_channels:
-            try: await ch.set_permissions(ctx.guild.default_role, view_channel=None); count += 1
+            try:
+                await ch.set_permissions(ctx.guild.default_role, view_channel=None)
+                count += 1
             except: pass
         await ctx.send(f"🍃 Unhidden {count} channels.")
 
@@ -645,7 +845,8 @@ class Moderation(commands.Cog):
         while amount > 0:
             chunk = min(amount, 100)
             msgs = await ctx.channel.purge(limit=chunk, check=check, bulk=True)
-            deleted += len(msgs); amount -= chunk
+            deleted += len(msgs)
+            amount -= chunk
             if len(msgs) < chunk: break
         await ctx.send(f"🍃 Purged {deleted} messages.", delete_after=5)
 
@@ -654,34 +855,36 @@ class Moderation(commands.Cog):
     @commands.has_permissions(administrator=True)
     @commands.bot_has_permissions(administrator=True)
     async def modsetup(self, ctx):
+        """Complete moderation setup - creates roles, channels, and applies permissions"""
         await ctx.defer(ephemeral=True)
         results = []
+        
         db = Database()
         await db.execute("INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)", (ctx.guild.id,))
-        jail_role = discord.utils.get(ctx.guild.roles, name="Jailed")
-        if not jail_role:
-            try: jail_role = await ctx.guild.create_role(name="Jailed"); results.append("✓ Jailed role created.")
-            except: results.append("✗ Failed Jailed role.")
-        jail_ch = discord.utils.get(ctx.guild.text_channels, name="jail")
-        if not jail_ch:
-            try: jail_ch = await ctx.guild.create_text_channel("jail"); results.append("✓ Jail channel created.")
-            except: results.append("✗ Failed jail channel.")
-        if jail_role and jail_ch:
-            for ch in ctx.guild.channels:
-                if ch != jail_ch:
-                    try: await ch.set_permissions(jail_role, send_messages=False, speak=False)
-                    except: pass
-        rmute = discord.utils.get(ctx.guild.roles, name="Reaction Muted")
-        if not rmute:
-            try: rmute = await ctx.guild.create_role(name="Reaction Muted", permissions=discord.Permissions.none()); results.append("✓ Reaction Muted created.")
-            except: results.append("✗ Failed Reaction Muted.")
-        imute = discord.utils.get(ctx.guild.roles, name="Image Muted")
-        if not imute:
-            try: imute = await ctx.guild.create_role(name="Image Muted", permissions=discord.Permissions.none()); results.append("✓ Image Muted created.")
-            except: results.append("✗ Failed Image Muted.")
-        await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,jail_role_id,jail_channel_id,muted_role_id) VALUES (?,?,?,?)", (ctx.guild.id, jail_role.id if jail_role else None, jail_ch.id if jail_ch else None, rmute.id if rmute else None))
+        
+        # Setup mute roles
+        rmute_role, imute_role = await self.setup_mute_roles(ctx.guild)
+        results.append(f"✅ Reaction Mute role: {rmute_role.mention}")
+        results.append(f"✅ Image Mute role: {imute_role.mention}")
+        
+        # Setup jail system
+        jail_role, jail_channel = await self.setup_jail(ctx.guild)
+        results.append(f"✅ Jail role: {jail_role.mention}")
+        results.append(f"✅ Jail channel: {jail_channel.mention}")
+        
+        # Set default config values
+        await db.execute("""
+            INSERT OR REPLACE INTO guild_config 
+            (guild_id, muted_role_id, image_muted_role_id, jail_role_id, jail_channel_id, strip_roles_on_jail, automod_nsfw, automod_spam, automod_caps, automod_links, automod_invites, automod_blacklist)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (ctx.guild.id, rmute_role.id, imute_role.id, jail_role.id, jail_channel.id, 0, 0, 0, 0, 0, 0, 0))
+        
         await db.close()
-        await ctx.send(f"🍃 Mod setup complete.\n"+"\n".join(results), ephemeral=True)
+        
+        embed = discord.Embed(title="🍃 Moderation Setup Complete", color=Colors.SUCCESS)
+        embed.description = "\n".join(results)
+        embed.add_field(name="Next Steps", value="• Use `,,jail @user` to jail someone\n• Use `,,rmute @user` for reaction mute\n• Use `,,imute @user` for image mute\n• Use `,,jailtoggle` to enable role stripping", inline=False)
+        await ctx.send(embed=embed, ephemeral=True)
 
     @commands.hybrid_command(name="modlogs")
     async def modlogs(self, ctx, user: discord.Member):
@@ -751,7 +954,7 @@ class Moderation(commands.Cog):
                 try:
                     await member.add_roles(role, reason=f"Mass role add by {ctx.author}")
                     added += 1
-                    await asyncio.sleep(0.5)  # Rate limit protection
+                    await asyncio.sleep(0.5)
                 except:
                     pass
         await ctx.send(f"🍃 Added {role.mention} to {added} members.", ephemeral=True)
@@ -875,27 +1078,34 @@ class Moderation(commands.Cog):
         await db.close()
         await ctx.send("🍃 Caps settings updated.", ephemeral=True)
 
-    @automod.command(name="links")
+        @automod.command(name="links")
     async def am_links(self, ctx, state: str=None, delete: str=None, whitelist: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_links=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_delete","1" if delete.lower()=="yes" else "0"))
-        if whitelist: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_whitelist",whitelist))
+        if state and state.lower() in ("on","off"): 
+            await db.execute("UPDATE guild_config SET automod_links=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if delete: 
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_delete","1" if delete.lower()=="yes" else "0"))
+        if whitelist: 
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"links_whitelist",whitelist))
         await db.close()
         await ctx.send("🍃 Links settings updated.", ephemeral=True)
 
     @automod.command(name="invites")
     async def am_invites(self, ctx, state: str=None, delete: str=None, whitelist: str=None):
         db = Database()
-        if state and state.lower() in ("on","off"): await db.execute("UPDATE guild_config SET automod_invites=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
-        if delete: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_delete","1" if delete.lower()=="yes" else "0"))
-        if whitelist: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_whitelist",whitelist))
+        if state and state.lower() in ("on","off"): 
+            await db.execute("UPDATE guild_config SET automod_invites=? WHERE guild_id=?", (1 if state=="on" else 0, ctx.guild.id))
+        if delete: 
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_delete","1" if delete.lower()=="yes" else "0"))
+        if whitelist: 
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"invites_whitelist",whitelist))
         await db.close()
         await ctx.send("🍃 Invites settings updated.", ephemeral=True)
 
     @automod.group(name="blacklist")
     async def am_blacklist(self, ctx):
-        if ctx.invoked_subcommand is None: await ctx.send("`,,automod blacklist add|remove|list`", ephemeral=True)
+        if ctx.invoked_subcommand is None: 
+            await ctx.send("`,,automod blacklist add|remove|list`", ephemeral=True)
 
     @am_blacklist.command(name="add")
     async def am_bl_add(self, ctx, *, word: str):
@@ -914,7 +1124,8 @@ class Moderation(commands.Cog):
         if cur:
             words = [w.strip() for w in cur['value'].split(',') if w.strip() != word.lower().strip()]
             await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"blacklist_words",",".join(words)))
-            if not words: await db.execute("UPDATE guild_config SET automod_blacklist=0 WHERE guild_id=?", (ctx.guild.id,))
+            if not words: 
+                await db.execute("UPDATE guild_config SET automod_blacklist=0 WHERE guild_id=?", (ctx.guild.id,))
         await db.close()
         await ctx.send(f"🍃 `{word}` removed from blacklist.", ephemeral=True)
 
@@ -928,10 +1139,12 @@ class Moderation(commands.Cog):
     @automod.command(name="channels")
     async def am_channels(self, ctx, *, channels: str):
         db = Database()
-        if channels.lower()=="all": await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
+        if channels.lower()=="all": 
+            await db.execute("DELETE FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
         else:
             ids = [str(ch.id) for ch in ctx.message.channel_mentions]
-            if ids: await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"automod_channels",",".join(ids)))
+            if ids: 
+                await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (ctx.guild.id,"automod_channels",",".join(ids)))
         await db.close()
         await ctx.send("🍃 Monitored channels updated.", ephemeral=True)
 
@@ -946,6 +1159,7 @@ class Moderation(commands.Cog):
         caps_pct = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_percent'", (ctx.guild.id,))
         ch = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='automod_channels'", (ctx.guild.id,))
         await db.close()
+        
         embed = discord.Embed(title="🍃 Automod Settings", color=Colors.SECURITY)
         embed.add_field(name="NSFW (with image scan)", value=f"{'On' if config['automod_nsfw'] else 'Off'} | Punish: {nsfw_punish['value'] if nsfw_punish else 'delete'}")
         embed.add_field(name="Spam", value=f"{'On' if config['automod_spam'] else 'Off'} | Threshold: {spam_th['value'] if spam_th else '5'} | Action: {spam_act['value'] if spam_act else 'delete'}")
@@ -953,8 +1167,9 @@ class Moderation(commands.Cog):
         embed.add_field(name="Links", value=f"{'On' if config['automod_links'] else 'Off'}")
         embed.add_field(name="Invites", value=f"{'On' if config['automod_invites'] else 'Off'}")
         embed.add_field(name="Blacklist", value=f"{'On' if config['automod_blacklist'] else 'Off'}")
-        embed.add_field(name="Channels", value=ch['value'] if ch else "All")
+        embed.add_field(name="Monitored Channels", value=ch['value'] if ch else "All")
         await ctx.send(embed=embed, ephemeral=True)
+
 
 async def setup(bot):
     await bot.add_cog(Moderation(bot))
