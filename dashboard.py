@@ -7,8 +7,8 @@ import discord, aiohttp, requests
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", secrets.token_hex(32))
 
-CLIENT_ID = os.getenv("1501303791499350126")
-CLIENT_SECRET = os.getenv("JWpgBjXBzEeoDMtBWrnbIsZeY-kyaqav")
+CLIENT_ID = os.getenv("CLIENT_ID")
+CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 REDIRECT_URI = os.getenv("REDIRECT_URI", "https://wingsformyself-py.onrender.com/callback")
 API_ENDPOINT = "https://discord.com/api/v10"
 TOKEN_URL = "https://discord.com/api/oauth2/token"
