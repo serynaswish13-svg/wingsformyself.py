@@ -121,7 +121,6 @@ BASE = r"""
         <a href="/invite" class="{{ active_invite }}">Add to Server</a>
         {% if user %}
         <a href="/dashboard" class="{{ active_dash }}">My Servers</a>
-        <a href="/customize" class="{{ active_custom }}">Customize Bot</a>
         {% endif %}
         <div class="user-menu">
             {% if user %}
@@ -280,12 +279,14 @@ def user_dashboard(user):
     return render("dashboard", content, user)
 
 # ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT (FULL WITH CUSTOM MESSAGES)
+#  SERVER MANAGEMENT (WITH BOT NICKNAME CHANGER)
 # ═══════════════════════════════════════════════════════════════════
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
     if not guild:
         return render("home", '<div class="card"><p>Server not found.</p></div>', get_user())
+    
+    bot_nick = guild.me.nick or bot.user.name
 
     async def fetch():
         db = Database()
@@ -354,6 +355,17 @@ def manage_page(bot, guild_id, message=""):
     <h1>{guild.name}</h1>
     <p class="subtitle">{guild.member_count or 0} members</p>
     {msg_html}
+    
+    <!-- BOT NICKNAME CARD - Only visible to admins -->
+    <div class="card">
+        <h2>🍃 Bot Nickname (This Server Only)</h2>
+        <form method="POST" action="/set_nickname/{guild_id}" class="form-row">
+            <input name="nickname" placeholder="New nickname (leave empty to reset)" value="{bot_nick if bot_nick != bot.user.name else ''}">
+            <button class="btn btn-primary btn-sm">Change Nickname</button>
+        </form>
+        <p class="subtitle" style="margin-top:0.5rem;">Only changes how the bot appears in <strong>this server</strong>.</p>
+    </div>
+    
     <div class="tabs">
         <button class="tab-btn active" onclick="switchTab(event,'tab-general')">General</button>
         <button class="tab-btn" onclick="switchTab(event,'tab-leveling')">Leveling</button>
@@ -443,40 +455,6 @@ def manage_page(bot, guild_id, message=""):
     return render("home", content, get_user())
 
 # ═══════════════════════════════════════════════════════════════════
-#  CUSTOMIZE BOT
-# ═══════════════════════════════════════════════════════════════════
-@app.route('/customize', methods=['GET','POST'])
-def customize():
-    bot = app.config['bot']
-    message = ""
-    if request.method == 'POST':
-        try:
-            if request.form.get('avatar_url'):
-                async def upd_avatar():
-                    async with aiohttp.ClientSession() as s:
-                        async with s.get(request.form['avatar_url']) as r:
-                            if r.status == 200:
-                                await bot.user.edit(avatar=await r.read())
-                asyncio.run_coroutine_threadsafe(upd_avatar(), bot.loop)
-                message = "Avatar updated."
-            if request.form.get('username'):
-                asyncio.run_coroutine_threadsafe(bot.user.edit(username=request.form['username']), bot.loop)
-                message = "Username updated."
-            if request.form.get('status_text'):
-                t = request.form.get('status_type','watching')
-                types = {"playing":0,"watching":1,"listening":2,"competing":4}
-                act = discord.Activity(type=discord.ActivityType(types.get(t,1)), name=request.form['status_text'])
-                asyncio.run_coroutine_threadsafe(bot.change_presence(activity=act), bot.loop)
-                message = "Status updated."
-        except Exception as e:
-            message = f"Error: {e}"
-    content = f'<h1>Customize Bot</h1>{"<div class=\'msg\'>"+message+"</div>" if message else ""}'
-    content += f'''<div class="card"><form method="POST"><label>Avatar URL:</label><input name="avatar_url" placeholder="https://..."><button class="btn btn-primary btn-sm">Update</button></form></div>
-    <div class="card"><form method="POST"><label>Username:</label><input name="username" value="{bot.user.name}"><button class="btn btn-primary btn-sm">Update</button></form></div>
-    <div class="card"><form method="POST"><label>Status:</label><select name="status_type"><option value="watching">Watching</option><option value="playing">Playing</option><option value="listening">Listening</option></select><input name="status_text" placeholder=",,help"><button class="btn btn-primary btn-sm">Update</button></form></div>'''
-    return render("customize", content, get_user())
-
-# ═══════════════════════════════════════════════════════════════════
 #  ROUTES
 # ═══════════════════════════════════════════════════════════════════
 @app.route('/')
@@ -540,6 +518,76 @@ def dashboard_route():
         return redirect('/login')
     return user_dashboard(user)
 
+# ═══════════════════════════════════════════════════════════════════
+#  SET BOT NICKNAME (PER SERVER - ADMINS ONLY)
+# ═══════════════════════════════════════════════════════════════════
+@app.route('/set_nickname/<int:guild_id>', methods=['POST'])
+def set_nickname(guild_id):
+    user = get_user()
+    if not user:
+        return redirect('/login')
+    
+    nickname = request.form.get('nickname', '').strip()[:32]
+    bot = app.config['bot']
+    guild = bot.get_guild(guild_id)
+    
+    if not guild:
+        return redirect('/dashboard')
+    
+    # Verify user is admin in this guild
+    headers = {"Authorization": f"Bearer {user['access_token']}"}
+    try:
+        r = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers=headers, timeout=10)
+        if r.status_code == 200:
+            user_guilds = r.json()
+            user_guild = next((g for g in user_guilds if int(g['id']) == guild_id), None)
+            if not user_guild or not (user_guild.get('permissions', 0) & 0x20):
+                return redirect(f'/manage/{guild_id}')
+    except:
+        pass
+    
+    async def change_nick():
+        try:
+            await guild.me.edit(nick=nickname if nickname else None)
+        except:
+            pass
+    
+    run_on_loop(change_nick())
+    return redirect(f'/manage/{guild_id}')
+
+# ═══════════════════════════════════════════════════════════════════
+#  WORD BLACKLIST ROUTES
+# ═══════════════════════════════════════════════════════════════════
+@app.route('/manage/<int:guild_id>/remove_word/<word>')
+def remove_word_route(guild_id, word):
+    async def do():
+        db = Database()
+        cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
+        if cur and cur['value']:
+            words = [w.strip() for w in cur['value'].split(',') if w.strip() and w.strip()!=word.strip()]
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',','.join(words)))
+        await db.close()
+    run_on_loop(do())
+    return redirect(f'/manage/{guild_id}')
+
+@app.route('/manage/<int:guild_id>/add_word', methods=['POST'])
+def add_word_route(guild_id):
+    word = request.form.get('word','').strip().lower()
+    if word:
+        async def do():
+            db = Database()
+            cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
+            existing = cur['value'] if cur else ""
+            new_val = (existing + ',' if existing else '') + word
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',new_val))
+            await db.execute("UPDATE guild_config SET automod_blacklist=1 WHERE guild_id=?", (guild_id,))
+            await db.close()
+        run_on_loop(do())
+    return redirect(f'/manage/{guild_id}')
+
+# ═══════════════════════════════════════════════════════════════════
+#  SERVER MANAGEMENT POST ROUTE
+# ═══════════════════════════════════════════════════════════════════
 @app.route('/manage/<int:guild_id>', methods=['GET','POST'])
 def manage_route(guild_id):
     bot = app.config['bot']
@@ -590,33 +638,6 @@ def manage_route(guild_id):
         except Exception as e:
             message = f"Error: {str(e)}"
     return manage_page(bot, guild_id, message)
-
-@app.route('/manage/<int:guild_id>/remove_word/<word>')
-def remove_word_route(guild_id, word):
-    async def do():
-        db = Database()
-        cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
-        if cur and cur['value']:
-            words = [w.strip() for w in cur['value'].split(',') if w.strip() and w.strip()!=word.strip()]
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',','.join(words)))
-        await db.close()
-    run_on_loop(do())
-    return redirect(f'/manage/{guild_id}')
-
-@app.route('/manage/<int:guild_id>/add_word', methods=['POST'])
-def add_word_route(guild_id):
-    word = request.form.get('word','').strip().lower()
-    if word:
-        async def do():
-            db = Database()
-            cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
-            existing = cur['value'] if cur else ""
-            new_val = (existing + ',' if existing else '') + word
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',new_val))
-            await db.execute("UPDATE guild_config SET automod_blacklist=1 WHERE guild_id=?", (guild_id,))
-            await db.close()
-        run_on_loop(do())
-    return redirect(f'/manage/{guild_id}')
 
 def run_dashboard(bot):
     app.config['bot'] = bot
