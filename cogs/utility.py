@@ -282,7 +282,7 @@ class Utility(commands.Cog):
         await db.close()
 
     # ========== STATS COMMANDS ==========
-    @commands.hybrid_command(name="stats", aliases=["ui"])
+    @commands.hybrid_command(name="stats", aliases=["ms"])
     async def stats(self, ctx, user: discord.Member = None):
         """Show user stats with interactive menu"""
         target = user or ctx.author
@@ -457,7 +457,7 @@ class Utility(commands.Cog):
         view.add_item(Button(label="Open Dashboard", url="https://wingsformyself-py.onrender.com", style=discord.ButtonStyle.green))
         await ctx.send(embed=embed, view=view)
 
-    @commands.hybrid_command(name="userinfo", aliases=["ui"])
+    @commands.hybrid_command(name="userinfo", aliases=["uio"])
     async def userinfo(self, ctx, user: discord.Member = None):
         t = user or ctx.author
         embed = discord.Embed(color=t.color if t.color != discord.Color.default() else Colors.PRIMARY)
