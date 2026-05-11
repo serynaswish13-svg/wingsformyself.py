@@ -247,7 +247,7 @@ class GiveawayCreateModal(Modal, title="Create Giveaway"):
 
 
 # ========== SCHEDULED MESSAGES ==========
-class ScheduledMessages(commands.Cog):
+class ScheduledMessages:
     def __init__(self, bot):
         self.bot = bot
         self.scheduler_task = bot.loop.create_task(self.run_scheduler())
@@ -313,19 +313,19 @@ class ScheduledMessages(commands.Cog):
 class Auto(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.scheduled = ScheduledMessages(bot)
 
     # ========== GIVEAWAY COMMANDS ==========
-    @commands.hybrid_group(name="giveaway", aliases=["gw"])
+    @commands.group(name="giveaway", aliases=["gw"], invoke_without_command=True)
     @commands.has_permissions(administrator=True)
     async def giveaway(self, ctx):
         """Giveaway management commands"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="🍃 Giveaway Commands",
-                description="```\n,,giveaway create - Create a new giveaway\n,,giveaway end <msg_id> - End a giveaway early\n,,giveaway reroll <msg_id> - Reroll winners\n,,giveaway list - List active giveaways\n```",
-                color=Colors.SUCCESS
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+        embed = discord.Embed(
+            title="🍃 Giveaway Commands",
+            description="```\n,,giveaway create - Create a new giveaway\n,,giveaway end <msg_id> - End a giveaway early\n,,giveaway reroll <msg_id> - Reroll winners\n,,giveaway list - List active giveaways\n```",
+            color=Colors.SUCCESS
+        )
+        await ctx.send(embed=embed, ephemeral=True)
 
     @giveaway.command(name="create")
     async def gw_create(self, ctx):
@@ -427,18 +427,17 @@ class Auto(commands.Cog):
             )
         await ctx.send(embed=embed, ephemeral=True)
 
-    # ========== SCHEDULED MESSAGES COMMANDS ==========
-    @commands.hybrid_group(name="schedule", aliases=["sched"])
+    # ========== SCHEDULED MESSAGES COMMANDS (PREFIX ONLY) ==========
+    @commands.group(name="schedule", aliases=["sched"], invoke_without_command=True)
     @commands.has_permissions(administrator=True)
     async def schedule(self, ctx):
         """Schedule recurring messages"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="🍃 Schedule Commands",
-                description="```\n,,schedule add #channel HH:MM <message>\n,,schedule embed #channel HH:MM <json>\n,,schedule list\n,,schedule remove <id>\n,,schedule days <id> mon,tue,wed\n,,schedule toggle <id>\n```\n\nTime: 24-hour format (09:00, 15:30)\nPlaceholders: {server}, {membercount}, {time}, {date}",
-                color=Colors.PRIMARY
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+        embed = discord.Embed(
+            title="🍃 Schedule Commands",
+            description="```\n,,schedule add #channel HH:MM <message>\n,,schedule embed #channel HH:MM <json>\n,,schedule list\n,,schedule remove <id>\n,,schedule days <id> mon,tue,wed\n,,schedule toggle <id>\n```\n\nTime: 24-hour format (09:00, 15:30)\nPlaceholders: {server}, {membercount}, {time}, {date}",
+            color=Colors.PRIMARY
+        )
+        await ctx.send(embed=embed, ephemeral=True)
 
     @schedule.command(name="add")
     async def sched_add(self, ctx, channel: discord.TextChannel, time: str, *, message: str):
