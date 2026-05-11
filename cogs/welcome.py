@@ -169,7 +169,7 @@ class Welcome(commands.Cog):
         await db.close()
 
     # ========== COMMANDS ==========
-    @commands.hybrid_group(name="welcome", aliases=["wl"])
+    @commands.hybrid_group(name="wlc", aliases=["wl"])
     @commands.has_permissions(administrator=True)
     async def welcome(self, ctx):
         """Welcome system commands"""

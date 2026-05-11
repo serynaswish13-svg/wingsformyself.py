@@ -380,7 +380,7 @@ class Music(commands.Cog):
         else:
             await ctx.send("```\nNothing paused.\n```", ephemeral=True)
 
-    @commands.hybrid_command(name="stop", aliases=["leave"])
+    @commands.hybrid_command(name="stop", aliases=["dc"])
     async def stop(self, ctx):
         """Stop music and leave voice channel"""
         if not ctx.voice_client:
