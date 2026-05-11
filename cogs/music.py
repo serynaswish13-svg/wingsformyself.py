@@ -307,7 +307,7 @@ class Music(commands.Cog):
             )
             await searching.edit(content=None, embed=embed)
 
-    @commands.hybrid_command(name="stop", aliases=["leave"])
+    @commands.hybrid_command(name="stop", aliases=["dc"])
     async def stop(self, ctx):
         """Stop music and clear queue"""
         if not ctx.voice_client:

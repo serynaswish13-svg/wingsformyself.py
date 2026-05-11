@@ -671,7 +671,7 @@ def manage_route(guild_id):
     
     return manage_page(bot, guild_id, message)
 
-
 def run_dashboard(bot):
     app.config['bot'] = bot
-    app.run(host='0.0.0.0', port=10000, debug=False)
+    port = int(os.getenv("PORT", 10000))  # Railway provides PORT variable
+    app.run(host='0.0.0.0', port=port, debug=False)
