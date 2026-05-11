@@ -65,11 +65,12 @@ class WingsForMyself(commands.Bot):
             "cogs.activity",
             "cogs.reactions",
             "cogs.vanity",
-            "cogs.music",  # Changed from audiomack to music
-            "cogs.welcome",  # Added welcome cog
-            "cogs.booster",  # Added booster cog
-            "cogs.auto",  # Added auto cog (giveaways + scheduled messages)
+            "cogs.music",
+            "cogs.welcome",
+            "cogs.booster",
+            "cogs.auto",
         ]
+
         for cog in cogs:
             try:
                 await self.load_extension(cog)
@@ -78,7 +79,10 @@ class WingsForMyself(commands.Bot):
                 print(f"❌ {cog}: {e}")
                 traceback.print_exc()
 
-        self.tree.clear_commands(guild=None)
+        # ❌ REMOVED: self.tree.clear_commands(guild=None)
+        # This was causing commands to be registered twice.
+
+        # ✔️ Correct sync
         await self.tree.sync()
         print("✅ Slash commands synced")
 
