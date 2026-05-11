@@ -28,6 +28,7 @@ class Moderation(commands.Cog):
     async def cog_unload(self):
         self.jail_check.cancel()
 
+    # ========== NSFW SCANNING ==========
     async def scan_image_for_nsfw(self, image_url):
         try:
             async with aiohttp.ClientSession() as session:
@@ -62,6 +63,7 @@ class Moderation(commands.Cog):
                         return True, f"Image ({confidence:.0%})"
         return False, None
 
+    # ========== JAIL RELEASE CHECKER ==========
     async def check_jail_releases(self):
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
@@ -93,26 +95,46 @@ class Moderation(commands.Cog):
                 pass
             await asyncio.sleep(30)
 
+    # ========== SNIPE CACHES ==========
     @commands.Cog.listener()
     async def on_message_delete(self, message):
-        if message.author.bot or not message.guild: return
+        if message.author.bot or not message.guild:
+            return
         cache = self.bot.snipe_cache
-        if message.channel.id not in cache: cache[message.channel.id] = []
-        cache[message.channel.id].insert(0, {"author": message.author, "content": message.content, "attachments": [att.url for att in message.attachments], "timestamp": datetime.utcnow()})
-        if len(cache[message.channel.id]) > 20: cache[message.channel.id].pop()
+        if message.channel.id not in cache:
+            cache[message.channel.id] = []
+        cache[message.channel.id].insert(0, {
+            "author": message.author,
+            "content": message.content,
+            "attachments": [att.url for att in message.attachments],
+            "timestamp": datetime.utcnow()
+        })
+        if len(cache[message.channel.id]) > 20:
+            cache[message.channel.id].pop()
 
     @commands.Cog.listener()
     async def on_message_edit(self, before, after):
-        if before.author.bot or not before.guild or before.content == after.content: return
+        if before.author.bot or not before.guild or before.content == after.content:
+            return
         cache = self.bot.esnipe_cache
-        if after.channel.id not in cache: cache[after.channel.id] = []
-        cache[after.channel.id].insert(0, {"author": before.author, "before": before.content, "after": after.content, "timestamp": datetime.utcnow()})
-        if len(cache[after.channel.id]) > 20: cache[after.channel.id].pop()
+        if after.channel.id not in cache:
+            cache[after.channel.id] = []
+        cache[after.channel.id].insert(0, {
+            "author": before.author,
+            "before": before.content,
+            "after": after.content,
+            "timestamp": datetime.utcnow()
+        })
+        if len(cache[after.channel.id]) > 20:
+            cache[after.channel.id].pop()
 
+    # ========== MAIN ON_MESSAGE ==========
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot or not message.guild: return
-        if message.author.guild_permissions.manage_messages: return
+        if message.author.bot or not message.guild:
+            return
+        if message.author.guild_permissions.manage_messages:
+            return
         
         db = Database()
         config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (message.guild.id,))
@@ -120,6 +142,7 @@ class Moderation(commands.Cog):
             await db.close()
             return
         
+        # Jail check - jailed users can only speak in jail channel
         jail_role_id = config.get('jail_role_id')
         if jail_role_id:
             jail_role = message.guild.get_role(jail_role_id)
@@ -133,17 +156,19 @@ class Moderation(commands.Cog):
                     await db.close()
                     return
         
+        # NSFW filter
         if config.get('automod_nsfw', 0):
             is_violation, reason = await self.check_message_for_nsfw(message)
             if is_violation:
                 try:
                     await message.delete()
-                    await message.channel.send(f"{message.author.mention} 🚫 NSFW/gore blocked.", delete_after=5)
+                    await message.channel.send(f"{message.author.mention} ```\nNSFW content blocked.\n```", delete_after=5)
                 except:
                     pass
                 await db.close()
                 return
         
+        # Blacklist filter
         if config.get('automod_blacklist', 0):
             words = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (message.guild.id,))
             if words and words['value']:
@@ -154,10 +179,11 @@ class Moderation(commands.Cog):
                             await message.delete()
                         except:
                             pass
-                        await message.channel.send(f"{message.author.mention} That word is blacklisted.", delete_after=5)
+                        await message.channel.send(f"{message.author.mention} ```\nBlacklisted word detected.\n```", delete_after=5)
                         await db.close()
                         return
         
+        # Other automod checks
         if config.get('automod_spam', 0):
             await self._check_spam(message)
         if config.get('automod_caps', 0):
@@ -227,7 +253,7 @@ class Moderation(commands.Cog):
                 await message.delete()
             except:
                 pass
-            await message.channel.send(f"{message.author.mention} Links are not allowed.", delete_after=5)
+            await message.channel.send(f"{message.author.mention} ```\nLinks are not allowed.\n```", delete_after=5)
 
     async def _check_invites(self, message):
         if "discord.gg/" in message.content:
@@ -235,14 +261,14 @@ class Moderation(commands.Cog):
                 await message.delete()
             except:
                 pass
-            await message.channel.send(f"{message.author.mention} Invites are not allowed.", delete_after=5)
+            await message.channel.send(f"{message.author.mention} ```\nInvites are not allowed.\n```", delete_after=5)
 
     async def _check(self, ctx, user, action, immune=None):
         if user.id == ctx.author.id:
-            await ctx.send(f"You cannot {action} yourself.", ephemeral=True)
+            await ctx.send(f"```\nYou cannot {action} yourself.\n```", ephemeral=True)
             return False
         if immune and await has_fake_permission(self.bot, user, ctx.guild, immune):
-            await ctx.send(f"{user.mention} is immune to {action}.", ephemeral=True)
+            await ctx.send(f"{user.mention} ```\nImmune to {action}.\n```", ephemeral=True)
             return False
         return True
 
@@ -252,11 +278,12 @@ class Moderation(commands.Cog):
         except:
             pass
 
+    # ========== MODSETUP ==========
     @commands.hybrid_command(name="modsetup")
     @commands.has_permissions(administrator=True)
     @commands.bot_has_permissions(administrator=True)
     async def modsetup(self, ctx):
-        loading = await ctx.send("🍃 **Setting up moderation system...**\n\n⏳ This may take 10-30 seconds...")
+        loading = await ctx.send("```\n🍃 Setting up moderation system...\n```")
         
         results = []
         errors = []
@@ -275,11 +302,11 @@ class Moderation(commands.Cog):
                         await ch.set_permissions(rmute, send_messages=False, add_reactions=False)
                     except:
                         pass
-                results.append("✅ Reaction Muted role created")
+                results.append("+ Reaction Muted role created")
             except Exception as e:
-                errors.append(f"❌ Reaction Muted: {e}")
+                errors.append(f"- Reaction Muted: {e}")
         else:
-            results.append("✅ Reaction Muted role exists")
+            results.append("+ Reaction Muted role exists")
         
         # Create Image Muted role
         imute = discord.utils.get(ctx.guild.roles, name="Image Muted")
@@ -291,22 +318,22 @@ class Moderation(commands.Cog):
                         await ch.set_permissions(imute, attach_files=False, embed_links=False)
                     except:
                         pass
-                results.append("✅ Image Muted role created")
+                results.append("+ Image Muted role created")
             except Exception as e:
-                errors.append(f"❌ Image Muted: {e}")
+                errors.append(f"- Image Muted: {e}")
         else:
-            results.append("✅ Image Muted role exists")
+            results.append("+ Image Muted role exists")
         
         # Create Jail role
         jail_role = discord.utils.get(ctx.guild.roles, name="Jailed")
         if not jail_role:
             try:
                 jail_role = await ctx.guild.create_role(name="Jailed", color=discord.Color.dark_red(), reason="Mod setup")
-                results.append("✅ Jail role created")
+                results.append("+ Jail role created")
             except Exception as e:
-                errors.append(f"❌ Jail role: {e}")
+                errors.append(f"- Jail role: {e}")
         else:
-            results.append("✅ Jail role exists")
+            results.append("+ Jail role exists")
         
         # Create Jail channel
         jail_ch = discord.utils.get(ctx.guild.text_channels, name="jail")
@@ -316,12 +343,12 @@ class Moderation(commands.Cog):
                     ctx.guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
                     jail_role: discord.PermissionOverwrite(read_messages=True, send_messages=True, view_channel=True)
                 }
-                jail_ch = await ctx.guild.create_text_channel("jail", overwrites=overwrites, reason="Mod setup", topic="🍃 Jail channel - only jailed users can speak here")
-                results.append("✅ Jail channel created")
+                jail_ch = await ctx.guild.create_text_channel("jail", overwrites=overwrites, reason="Mod setup", topic="Jail channel - only jailed users can speak here")
+                results.append("+ Jail channel created")
             except Exception as e:
-                errors.append(f"❌ Jail channel: {e}")
+                errors.append(f"- Jail channel: {e}")
         else:
-            results.append("✅ Jail channel exists")
+            results.append("+ Jail channel exists")
         
         # Apply jail role restrictions
         if jail_role and jail_ch:
@@ -333,7 +360,7 @@ class Moderation(commands.Cog):
                         count += 1
                     except:
                         pass
-            results.append(f"   → Restricted jail role in {count} channels")
+            results.append(f"  → Restricted jail role in {count} channels")
         
         # Save to database
         await db.execute("""
@@ -349,15 +376,24 @@ class Moderation(commands.Cog):
         
         elapsed = (datetime.utcnow() - start).total_seconds()
         
-        embed = discord.Embed(title="🍃 Moderation Setup Complete", color=Colors.SUCCESS, timestamp=datetime.utcnow())
-        embed.description = f"Setup completed in **{elapsed:.1f} seconds**"
-        embed.add_field(name="✅ Success", value="\n".join(results[:10]), inline=False)
+        embed = discord.Embed(
+            title="🍃 Moderation Setup Complete",
+            description=f"```\nSetup completed in {elapsed:.1f} seconds\n```",
+            color=0x2d8a4e,
+            timestamp=datetime.utcnow()
+        )
+        embed.add_field(name="Success", value="```\n" + "\n".join(results[:10]) + "```", inline=False)
         if errors:
-            embed.add_field(name="⚠️ Errors", value="\n".join(errors), inline=False)
-        embed.add_field(name="📋 Commands", value="`,,jail @user 1h` | `,,rmute @user` | `,,imute @user` | `,,jailtoggle`", inline=False)
+            embed.add_field(name="Errors", value="```\n" + "\n".join(errors) + "```", inline=False)
+        embed.add_field(
+            name="Commands",
+            value="```\n,,jail @user 1h\n,,rmute @user\n,,imute @user\n,,jailtoggle\n```",
+            inline=False
+        )
         
         await loading.edit(content=None, embed=embed)
 
+    # ========== JAIL COMMANDS ==========
     @commands.hybrid_command(name="jail")
     @commands.has_permissions(manage_roles=True)
     async def jail(self, ctx, user: discord.Member, duration: str = None, *, reason: str = "No reason"):
@@ -369,18 +405,18 @@ class Moderation(commands.Cog):
         
         if not config or not config['jail_role_id']:
             await db.close()
-            return await ctx.send("Jail not set up. Run `,,modsetup` first.", ephemeral=True)
+            return await ctx.send("```\nJail not set up. Run ,,modsetup first.\n```", ephemeral=True)
         
         jail_role = ctx.guild.get_role(config['jail_role_id'])
         jail_channel = ctx.guild.get_channel(config['jail_channel_id']) if config['jail_channel_id'] else None
         
         if not jail_role:
             await db.close()
-            return await ctx.send("Jail role missing. Run `,,modsetup`.", ephemeral=True)
+            return await ctx.send("```\nJail role missing. Run ,,modsetup.\n```", ephemeral=True)
         
         if jail_role in user.roles:
             await db.close()
-            return await ctx.send(f"{user.mention} is already jailed.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is already jailed.\n```", ephemeral=True)
         
         # Strip roles if enabled
         if config.get('strip_roles_on_jail'):
@@ -413,7 +449,7 @@ class Moderation(commands.Cog):
                 pass
         
         try:
-            await user.send(f"You have been jailed in {ctx.guild.name}. Duration: {dur_str}. Reason: {reason}")
+            await user.send(f"Jailed in {ctx.guild.name}. Duration: {dur_str}. Reason: {reason}")
         except:
             pass
         
@@ -427,16 +463,16 @@ class Moderation(commands.Cog):
         
         if not config or not config['jail_role_id']:
             await db.close()
-            return await ctx.send("Jail not set up.", ephemeral=True)
+            return await ctx.send("```\nJail not set up.\n```", ephemeral=True)
         
         jail_role = ctx.guild.get_role(config['jail_role_id'])
         if not jail_role:
             await db.close()
-            return await ctx.send("Jail role not found.", ephemeral=True)
+            return await ctx.send("```\nJail role not found.\n```", ephemeral=True)
         
         if jail_role not in user.roles:
             await db.close()
-            return await ctx.send(f"{user.mention} is not jailed.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is not jailed.\n```", ephemeral=True)
         
         await user.remove_roles(jail_role, reason=f"Unjailed by {ctx.author}")
         
@@ -467,6 +503,7 @@ class Moderation(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Jail role stripping: {'ON' if new else 'OFF'}. When ON, jailed users lose all roles.", ephemeral=True)
 
+    # ========== MUTE COMMANDS ==========
     @commands.hybrid_command(name="rmute")
     @commands.has_permissions(manage_roles=True)
     async def rmute(self, ctx, user: discord.Member, *, reason: str = "No reason"):
@@ -477,14 +514,14 @@ class Moderation(commands.Cog):
         await db.close()
         
         if not config or not config['muted_role_id']:
-            return await ctx.send("Run `,,modsetup` first.", ephemeral=True)
+            return await ctx.send("```\nRun ,,modsetup first.\n```", ephemeral=True)
         
         role = ctx.guild.get_role(config['muted_role_id'])
         if not role:
-            return await ctx.send("Mute role missing. Run `,,modsetup`.", ephemeral=True)
+            return await ctx.send("```\nMute role missing. Run ,,modsetup.\n```", ephemeral=True)
         
         if role in user.roles:
-            return await ctx.send(f"{user.mention} is already muted.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is already muted.\n```", ephemeral=True)
         
         await user.add_roles(role, reason=f"Reaction muted by {ctx.author}: {reason}")
         await ctx.send(f"🍃 Reaction muted {user.mention}.")
@@ -497,14 +534,14 @@ class Moderation(commands.Cog):
         await db.close()
         
         if not config or not config['muted_role_id']:
-            return await ctx.send("Run `,,modsetup` first.", ephemeral=True)
+            return await ctx.send("```\nRun ,,modsetup first.\n```", ephemeral=True)
         
         role = ctx.guild.get_role(config['muted_role_id'])
         if not role:
-            return await ctx.send("Mute role missing.", ephemeral=True)
+            return await ctx.send("```\nMute role missing.\n```", ephemeral=True)
         
         if role not in user.roles:
-            return await ctx.send(f"{user.mention} is not muted.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is not muted.\n```", ephemeral=True)
         
         await user.remove_roles(role, reason=f"Unmuted by {ctx.author}")
         await ctx.send(f"🍃 Unmuted {user.mention}.")
@@ -519,14 +556,14 @@ class Moderation(commands.Cog):
         await db.close()
         
         if not config or not config['image_muted_role_id']:
-            return await ctx.send("Run `,,modsetup` first.", ephemeral=True)
+            return await ctx.send("```\nRun ,,modsetup first.\n```", ephemeral=True)
         
         role = ctx.guild.get_role(config['image_muted_role_id'])
         if not role:
-            return await ctx.send("Image mute role missing. Run `,,modsetup`.", ephemeral=True)
+            return await ctx.send("```\nImage mute role missing. Run ,,modsetup.\n```", ephemeral=True)
         
         if role in user.roles:
-            return await ctx.send(f"{user.mention} is already image muted.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is already image muted.\n```", ephemeral=True)
         
         await user.add_roles(role, reason=f"Image muted by {ctx.author}: {reason}")
         await ctx.send(f"🍃 Image muted {user.mention}.")
@@ -539,18 +576,19 @@ class Moderation(commands.Cog):
         await db.close()
         
         if not config or not config['image_muted_role_id']:
-            return await ctx.send("Run `,,modsetup` first.", ephemeral=True)
+            return await ctx.send("```\nRun ,,modsetup first.\n```", ephemeral=True)
         
         role = ctx.guild.get_role(config['image_muted_role_id'])
         if not role:
-            return await ctx.send("Image mute role missing.", ephemeral=True)
+            return await ctx.send("```\nImage mute role missing.\n```", ephemeral=True)
         
         if role not in user.roles:
-            return await ctx.send(f"{user.mention} is not image muted.", ephemeral=True)
+            return await ctx.send(f"```\n{user.name} is not image muted.\n```", ephemeral=True)
         
         await user.remove_roles(role, reason=f"Unmuted by {ctx.author}")
         await ctx.send(f"🍃 Image unmuted {user.mention}.")
 
+    # ========== BASIC MODERATION ==========
     @commands.hybrid_command(name="ban")
     @commands.has_permissions(ban_members=True)
     async def ban(self, ctx, user: discord.Member, *, reason: str = "No reason"):
@@ -574,7 +612,7 @@ class Moderation(commands.Cog):
             return
         secs = parse_duration(duration)
         if not secs:
-            return await ctx.send("Invalid duration. Use: 30m, 1h, 2d", ephemeral=True)
+            return await ctx.send("```\nInvalid duration. Use: 30m, 1h, 2d\n```", ephemeral=True)
         await user.timeout(discord.utils.utcnow() + timedelta(seconds=secs), reason=f"{ctx.author}: {reason}")
         await ctx.send(f"🍃 Timed out {user.mention} for {format_duration(secs)}.")
 
@@ -597,6 +635,7 @@ class Moderation(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Warnings cleared for {user.mention}.")
 
+    # ========== CHANNEL TOOLS ==========
     @commands.hybrid_command(name="lock")
     @commands.has_permissions(manage_channels=True)
     async def lock(self, ctx, channel: discord.TextChannel = None):
@@ -615,13 +654,15 @@ class Moderation(commands.Cog):
     @commands.has_permissions(manage_messages=True)
     async def purge(self, ctx, amount: int):
         if amount < 1 or amount > 500:
-            return await ctx.send("1-500.", ephemeral=True)
+            return await ctx.send("```\nAmount must be 1-500.\n```", ephemeral=True)
         deleted = await ctx.channel.purge(limit=amount)
         await ctx.send(f"🍃 Purged {len(deleted)} messages.", delete_after=5)
 
     @commands.hybrid_command(name="slowmode")
     @commands.has_permissions(manage_channels=True)
     async def slowmode(self, ctx, seconds: int):
+        if seconds < 0 or seconds > 21600:
+            return await ctx.send("```\nSlowmode must be 0-21600 seconds.\n```", ephemeral=True)
         await ctx.channel.edit(slowmode_delay=seconds)
         await ctx.send(f"🍃 Slowmode set to {seconds} seconds.")
 

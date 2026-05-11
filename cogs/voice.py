@@ -18,7 +18,7 @@ class VCPanelView(View):
 
     async def update_panel(self, interaction, vc):
         embed = discord.Embed(
-            title=f"🍃 Voice Control",
+            title="🍃 Voice Control",
             description=f"**{vc.name}**\nUse the buttons below.",
             color=Colors.VC,
             timestamp=datetime.utcnow()
@@ -262,14 +262,14 @@ class Voice(commands.Cog):
             # Check if panel_channel_id exists in vc_config
             try:
                 await db.execute("ALTER TABLE vc_config ADD COLUMN panel_channel_id INTEGER")
-                print("✅ Added panel_channel_id column to vc_config")
+                print("Added panel_channel_id column to vc_config")
             except:
                 pass
             
             # Check if panel_message_id exists in temp_vc_channels
             try:
                 await db.execute("ALTER TABLE temp_vc_channels ADD COLUMN panel_message_id INTEGER")
-                print("✅ Added panel_message_id column to temp_vc_channels")
+                print("Added panel_message_id column to temp_vc_channels")
             except:
                 pass
         except Exception as e:
@@ -315,7 +315,7 @@ class Voice(commands.Cog):
                             await db.execute("DELETE FROM temp_vc_channels WHERE id=?", (ch_data[0],))
                             await db.execute("DELETE FROM vc_whitelist WHERE channel_id=?", (ch_data[2],))
                             await db.execute("DELETE FROM vc_blocked WHERE channel_id=?", (ch_data[2],))
-                            print(f"🗑️ Deleted empty VC: {vc.name}")
+                            print(f"Deleted empty VC: {vc.name}")
                 
                 await db.close()
             except Exception as e:
@@ -335,7 +335,7 @@ class Voice(commands.Cog):
                         new_owner = before.channel.members[0]
                         await db.execute("UPDATE temp_vc_channels SET owner_id=? WHERE channel_id=?", (new_owner.id, before.channel.id))
                         await before.channel.set_permissions(new_owner, connect=True, manage_channels=True, mute_members=True, deafen_members=True, move_members=True)
-                        print(f"👑 Transferred VC {before.channel.name} to {new_owner.display_name}")
+                        print(f"Transferred VC {before.channel.name} to {new_owner.display_name}")
                 await db.close()
             return
         
@@ -356,13 +356,13 @@ class Voice(commands.Cog):
         
         panel_channel_id = config.get('panel_channel_id')
         if not panel_channel_id:
-            print("❌ No panel_channel_id in config")
+            print("No panel_channel_id in config")
             await db.close()
             return
         
         panel_channel = member.guild.get_channel(panel_channel_id)
         if not panel_channel:
-            print(f"❌ Panel channel {panel_channel_id} not found")
+            print(f"Panel channel {panel_channel_id} not found")
             await db.close()
             return
         
@@ -370,7 +370,7 @@ class Voice(commands.Cog):
         name = default_name.replace("{user}", member.display_name)[:100]
         
         try:
-            print(f"🎤 Creating VC for {member.display_name}...")
+            print(f"Creating VC for {member.display_name}...")
             
             # Create voice channel
             overwrites = {
@@ -391,7 +391,7 @@ class Voice(commands.Cog):
                 reason=f"Temp VC by {member}"
             )
             
-            print(f"✅ Created VC: {vc.name}")
+            print(f"Created VC: {vc.name}")
             
             # Move member to new VC
             await member.move_to(vc)
@@ -399,7 +399,7 @@ class Voice(commands.Cog):
             # Create panel
             view = VCPanelView(self.bot, vc.id, member.id)
             embed = discord.Embed(
-                title=f"🍃 Voice Control",
+                title="🍃 Voice Control",
                 description=f"**{vc.name}**\nUse the buttons below to control your VC.",
                 color=Colors.VC,
                 timestamp=datetime.utcnow()
@@ -413,7 +413,7 @@ class Voice(commands.Cog):
             panel_msg = await panel_channel.send(embed=embed, view=view)
             view.panel_message_id = panel_msg.id
             
-            print(f"📝 Sent panel to {panel_channel.name}")
+            print(f"Sent panel to {panel_channel.name}")
             
             # Save to database
             await db.execute("""
@@ -422,11 +422,11 @@ class Voice(commands.Cog):
             """, (member.guild.id, vc.id, member.id, panel_msg.id))
             
             await db.close()
-            print(f"✅ Complete! {member.display_name} now owns {vc.name}")
+            print(f"Complete! {member.display_name} now owns {vc.name}")
             
         except Exception as e:
             await db.close()
-            print(f"❌ Error creating temp VC: {e}")
+            print(f"Error creating temp VC: {e}")
             traceback.print_exc()
 
     @commands.hybrid_command(name="vcsetup")
@@ -445,7 +445,7 @@ class Voice(commands.Cog):
                 name="🎤 Create VC",
                 reason="VC System"
             )
-            await ctx.send(f"✅ Created creator channel: {creator.mention}", ephemeral=True)
+            await ctx.send(f"Created creator channel: {creator.mention}", ephemeral=True)
         
         # Create panel channel if not provided
         if not panel:
@@ -459,7 +459,7 @@ class Voice(commands.Cog):
                 topic="🍃 VC controls appear here",
                 reason="VC System"
             )
-            await ctx.send(f"✅ Created panel channel: {panel.mention}", ephemeral=True)
+            await ctx.send(f"Created panel channel: {panel.mention}", ephemeral=True)
         
         # Save config
         existing = await db.fetch("SELECT * FROM vc_config WHERE guild_id=?", (ctx.guild.id,))
@@ -480,7 +480,7 @@ class Voice(commands.Cog):
         
         # Send confirmation
         embed = discord.Embed(
-            title="🍃 VC System Ready!",
+            title="🍃 VC System Ready",
             description=f"**Join {creator.mention} to create your own VC!**\n\n"
                        f"• Control panel appears in {panel.mention}\n"
                        f"• Use buttons to lock, rename, kick\n"
@@ -491,13 +491,13 @@ class Voice(commands.Cog):
         await panel.send(embed=embed)
         
         final_embed = discord.Embed(
-            title="✅ VC System Setup Complete",
+            title="VC System Setup Complete",
             description=f"**Creator Channel:** {creator.mention}\n**Panel Channel:** {panel.mention}\n\nJoin {creator.mention} to test it out!",
             color=Colors.SUCCESS
         )
         await ctx.send(embed=final_embed, ephemeral=True)
         
-        print(f"✅ VC System setup complete for {ctx.guild.name}")
+        print(f"VC System setup complete for {ctx.guild.name}")
 
     @commands.hybrid_command(name="vcinfo")
     async def vcinfo(self, ctx):

@@ -24,9 +24,12 @@ def run_on_loop(coro):
 def get_user():
     return session.get('user')
 
-# ═══════════════════════════════════════════════════════════════════
-#  BASE TEMPLATE
-# ═══════════════════════════════════════════════════════════════════
+def safe_avatar_url(user):
+    if user and hasattr(user, 'display_avatar') and user.display_avatar:
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+# ========== BASE TEMPLATE ==========
 BASE = r"""
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
@@ -161,9 +164,7 @@ def render(active, content, user=None):
         active_custom="active" if active=="customize" else "",
         content=content, user=user, year=datetime.utcnow().year)
 
-# ═══════════════════════════════════════════════════════════════════
-#  HOME PAGE
-# ═══════════════════════════════════════════════════════════════════
+# ========== HOME PAGE ==========
 def home_page():
     user = get_user()
     if user:
@@ -201,6 +202,7 @@ def home_page():
     """
     return render("home", content, None)
 
+# ========== COMMANDS PAGE ==========
 def commands_page():
     cats = {
         "Moderation": [("ban @user","Ban"),("unban <id>","Unban"),("kick @user","Kick"),("timeout @user 1h","Timeout"),("jail @user","Jail"),("warn @user","Warn"),("purge 10","Purge"),("lock/unlock","Lock channel"),("hide/unhide","Hide channel"),("nuke","Nuke"),("modsetup","Auto‑setup")],
@@ -224,6 +226,7 @@ def commands_page():
         html += '</div>'
     return render("commands", f'<h1>Commands</h1><p class="subtitle">Prefix: <code>,,</code> or slash <code>/</code></p>{html}', get_user())
 
+# ========== ABOUT PAGE ==========
 def about_page():
     return render("about", """
     <h1>About</h1>
@@ -231,13 +234,12 @@ def about_page():
     <div class="card"><h2>Support</h2><p>Server: <a href="https://discord.gg/xtcy" class="btn btn-primary btn-sm">Join</a></p><p>Contact: <strong>@l_tters</strong></p></div>
     """, get_user())
 
+# ========== INVITE PAGE ==========
 def invite_page():
     link = f"https://discord.com/oauth2/authorize?client_id={CLIENT_ID or 'YOUR_ID'}&permissions=8&scope=bot%20applications.commands"
     return render("invite", f'<h1>Invite Bot</h1><div class="card" style="text-align:center;"><a href="{link}" class="btn btn-primary btn-lg">Add to Server</a></div>', get_user())
 
-# ═══════════════════════════════════════════════════════════════════
-#  USER DASHBOARD (My Servers)
-# ═══════════════════════════════════════════════════════════════════
+# ========== USER DASHBOARD (My Servers) ==========
 def user_dashboard(user):
     bot = app.config['bot']
     headers = {"Authorization": f"Bearer {user['access_token']}"}
@@ -278,15 +280,13 @@ def user_dashboard(user):
     """
     return render("dashboard", content, user)
 
-# ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT (WITH BOT NICKNAME CHANGER)
-# ═══════════════════════════════════════════════════════════════════
+# ========== SERVER MANAGEMENT PAGE ==========
 def manage_page(bot, guild_id, message=""):
     guild = bot.get_guild(guild_id)
     if not guild:
         return render("home", '<div class="card"><p>Server not found.</p></div>', get_user())
     
-    bot_nick = guild.me.nick or bot.user.name
+    bot_nick = guild.me.nick or (bot.user.name if bot.user else "WingsForMyself")
 
     async def fetch():
         db = Database()
@@ -356,11 +356,10 @@ def manage_page(bot, guild_id, message=""):
     <p class="subtitle">{guild.member_count or 0} members</p>
     {msg_html}
     
-    <!-- BOT NICKNAME CARD - Only visible to admins -->
     <div class="card">
         <h2>🍃 Bot Nickname (This Server Only)</h2>
         <form method="POST" action="/set_nickname/{guild_id}" class="form-row">
-            <input name="nickname" placeholder="New nickname (leave empty to reset)" value="{bot_nick if bot_nick != bot.user.name else ''}">
+            <input name="nickname" placeholder="New nickname (leave empty to reset)" value="{bot_nick if bot_nick != (bot.user.name if bot.user else 'WingsForMyself') else ''}">
             <button class="btn btn-primary btn-sm">Change Nickname</button>
         </form>
         <p class="subtitle" style="margin-top:0.5rem;">Only changes how the bot appears in <strong>this server</strong>.</p>
@@ -454,9 +453,8 @@ def manage_page(bot, guild_id, message=""):
     """
     return render("home", content, get_user())
 
-# ═══════════════════════════════════════════════════════════════════
-#  ROUTES
-# ═══════════════════════════════════════════════════════════════════
+
+# ========== ROUTES ==========
 @app.route('/')
 def index():
     return home_page()
@@ -518,9 +516,8 @@ def dashboard_route():
         return redirect('/login')
     return user_dashboard(user)
 
-# ═══════════════════════════════════════════════════════════════════
-#  SET BOT NICKNAME (PER SERVER - ADMINS ONLY)
-# ═══════════════════════════════════════════════════════════════════
+
+# ========== SET BOT NICKNAME ==========
 @app.route('/set_nickname/<int:guild_id>', methods=['POST'])
 def set_nickname(guild_id):
     user = get_user()
@@ -534,7 +531,6 @@ def set_nickname(guild_id):
     if not guild:
         return redirect('/dashboard')
     
-    # Verify user is admin in this guild
     headers = {"Authorization": f"Bearer {user['access_token']}"}
     try:
         r = requests.get(f"{API_ENDPOINT}/users/@me/guilds", headers=headers, timeout=10)
@@ -555,89 +551,126 @@ def set_nickname(guild_id):
     run_on_loop(change_nick())
     return redirect(f'/manage/{guild_id}')
 
-# ═══════════════════════════════════════════════════════════════════
-#  WORD BLACKLIST ROUTES
-# ═══════════════════════════════════════════════════════════════════
+
+# ========== WORD BLACKLIST ROUTES ==========
 @app.route('/manage/<int:guild_id>/remove_word/<word>')
 def remove_word_route(guild_id, word):
     async def do():
         db = Database()
         cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
         if cur and cur['value']:
-            words = [w.strip() for w in cur['value'].split(',') if w.strip() and w.strip()!=word.strip()]
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',','.join(words)))
+            words = [w.strip() for w in cur['value'].split(',') if w.strip() and w.strip() != word.strip()]
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id, 'blacklist_words', ','.join(words)))
         await db.close()
     run_on_loop(do())
     return redirect(f'/manage/{guild_id}')
 
 @app.route('/manage/<int:guild_id>/add_word', methods=['POST'])
 def add_word_route(guild_id):
-    word = request.form.get('word','').strip().lower()
+    word = request.form.get('word', '').strip().lower()
     if word:
         async def do():
             db = Database()
             cur = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (guild_id,))
             existing = cur['value'] if cur else ""
             new_val = (existing + ',' if existing else '') + word
-            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_words',new_val))
+            await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id, 'blacklist_words', new_val))
             await db.execute("UPDATE guild_config SET automod_blacklist=1 WHERE guild_id=?", (guild_id,))
             await db.close()
         run_on_loop(do())
     return redirect(f'/manage/{guild_id}')
 
-# ═══════════════════════════════════════════════════════════════════
-#  SERVER MANAGEMENT POST ROUTE
-# ═══════════════════════════════════════════════════════════════════
-@app.route('/manage/<int:guild_id>', methods=['GET','POST'])
+
+# ========== SERVER MANAGEMENT POST ROUTE ==========
+@app.route('/manage/<int:guild_id>', methods=['GET', 'POST'])
 def manage_route(guild_id):
     bot = app.config['bot']
     message = ""
+    
     if request.method == 'POST':
         action = request.form.get('action')
         try:
             async def apply():
                 db = Database()
-                if action == 'prefix': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,prefix) VALUES (?,?)", (guild_id, request.form.get('prefix',',,')))
-                elif action == 'leveling': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,enabled) VALUES (?,?)", (guild_id, 1 if request.form.get('leveling')=='on' else 0))
-                elif action == 'xp_per': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_per_message) VALUES (?,?)", (guild_id, int(request.form.get('xp_per',15))))
-                elif action == 'cooldown': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_cooldown) VALUES (?,?)", (guild_id, int(request.form.get('cooldown',60))))
-                elif action == 'level_channel': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_channel) VALUES (?,?)", (guild_id, int(request.form.get('level_channel',0))))
-                elif action == 'level_message': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
-                elif action == 'dm': await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
-                elif action in ('nsfw','spam','caps','links','invites','blacklist'): await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
-                elif action == 'nsfw_punish': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_punish',request.form.get('nsfw_punish','delete')))
-                elif action == 'nsfw_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_warning',request.form.get('nsfw_warning','')))
-                elif action == 'nsfw_duration': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_mute_duration',request.form.get('nsfw_duration','1h')))
-                elif action == 'spam_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
-                elif action == 'spam_action': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
-                elif action == 'spam_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_warning',request.form.get('spam_warning','')))
-                elif action == 'caps_threshold': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))
-                elif action == 'caps_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_warning',request.form.get('caps_warning','')))
-                elif action == 'links_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'links_warning',request.form.get('links_warning','')))
-                elif action == 'invites_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'invites_warning',request.form.get('invites_warning','')))
-                elif action == 'blacklist_warning': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_warning',request.form.get('blacklist_warning','')))
-                elif action == 'automod_channels': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'automod_channels',request.form.get('automod_channels','')))
-                elif action == 'vc_creator': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,creator_channel_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_creator',0))))
-                elif action == 'vc_category': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,category_id) VALUES (?,?)", (guild_id,int(request.form.get('vc_category',0))))
-                elif action == 'vc_timeout': await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,inactive_timeout) VALUES (?,?)", (guild_id,int(request.form.get('vc_timeout',300))))
-                elif action == 'welcome_channel': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_channel) VALUES (?,?)", (guild_id,int(request.form.get('welcome_channel',0))))
-                elif action == 'goodbye_channel': await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_channel) VALUES (?,?)", (guild_id,int(request.form.get('goodbye_channel',0))))
-                elif action == 'vanity_enabled': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_enabled','1' if request.form.get('vanity_enabled')=='on' else '0'))
-                elif action == 'vanity_code': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_code',request.form.get('vanity_code','')))
-                elif action == 'vanity_role': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_role',request.form.get('vanity_role','0')))
-                elif action == 'vanity_channel': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_channel',request.form.get('vanity_channel','0')))
-                elif action == 'vanity_strict': await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_strict','1' if request.form.get('vanity_strict')=='on' else '0'))
+                if action == 'prefix': 
+                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,prefix) VALUES (?,?)", (guild_id, request.form.get('prefix',',,')))
+                elif action == 'leveling': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,enabled) VALUES (?,?)", (guild_id, 1 if request.form.get('leveling')=='on' else 0))
+                elif action == 'xp_per': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_per_message) VALUES (?,?)", (guild_id, int(request.form.get('xp_per',15))))
+                elif action == 'cooldown': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,xp_cooldown) VALUES (?,?)", (guild_id, int(request.form.get('cooldown',60))))
+                elif action == 'level_channel': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_channel) VALUES (?,?)", (guild_id, int(request.form.get('level_channel',0))))
+                elif action == 'level_message': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,level_up_message) VALUES (?,?)", (guild_id, request.form.get('level_message','')))
+                elif action == 'dm': 
+                    await db.execute("INSERT OR REPLACE INTO level_config (guild_id,dm_on_level) VALUES (?,?)", (guild_id, 1 if request.form.get('dm')=='on' else 0))
+                elif action in ('nsfw','spam','caps','links','invites','blacklist'): 
+                    await db.execute(f"UPDATE guild_config SET automod_{action}=? WHERE guild_id=?", (1 if request.form.get(action)=='on' else 0, guild_id))
+                elif action == 'nsfw_punish': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_punish',request.form.get('nsfw_punish','delete')))
+                elif action == 'nsfw_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_warning',request.form.get('nsfw_warning','')))
+                elif action == 'nsfw_duration': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'nsfw_mute_duration',request.form.get('nsfw_duration','1h')))
+                elif action == 'spam_threshold': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_threshold',request.form.get('spam_threshold','5')))
+                elif action == 'spam_action': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_action',request.form.get('spam_action','delete')))
+                elif action == 'spam_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'spam_warning',request.form.get('spam_warning','')))
+                elif action == 'caps_threshold': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_threshold',request.form.get('caps_threshold','10')))
+                elif action == 'caps_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'caps_warning',request.form.get('caps_warning','')))
+                elif action == 'links_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'links_warning',request.form.get('links_warning','')))
+                elif action == 'invites_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'invites_warning',request.form.get('invites_warning','')))
+                elif action == 'blacklist_warning': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'blacklist_warning',request.form.get('blacklist_warning','')))
+                elif action == 'automod_channels': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'automod_channels',request.form.get('automod_channels','')))
+                elif action == 'vc_creator': 
+                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,creator_channel_id) VALUES (?,?)", (guild_id, int(request.form.get('vc_creator',0))))
+                elif action == 'vc_category': 
+                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,category_id) VALUES (?,?)", (guild_id, int(request.form.get('vc_category',0))))
+                elif action == 'vc_timeout': 
+                    await db.execute("INSERT OR REPLACE INTO vc_config (guild_id,inactive_timeout) VALUES (?,?)", (guild_id, int(request.form.get('vc_timeout',300))))
+                elif action == 'welcome_channel': 
+                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,welcome_channel) VALUES (?,?)", (guild_id, int(request.form.get('welcome_channel',0))))
+                elif action == 'goodbye_channel': 
+                    await db.execute("INSERT OR REPLACE INTO guild_config (guild_id,goodbye_channel) VALUES (?,?)", (guild_id, int(request.form.get('goodbye_channel',0))))
+                elif action == 'vanity_enabled': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_enabled','1' if request.form.get('vanity_enabled')=='on' else '0'))
+                elif action == 'vanity_code': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_code',request.form.get('vanity_code','')))
+                elif action == 'vanity_role': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_role',request.form.get('vanity_role','0')))
+                elif action == 'vanity_channel': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_channel',request.form.get('vanity_channel','0')))
+                elif action == 'vanity_strict': 
+                    await db.execute("INSERT OR REPLACE INTO guild_settings (guild_id,setting,value) VALUES (?,?,?)", (guild_id,'vanity_strict','1' if request.form.get('vanity_strict')=='on' else '0'))
                 elif action == 'send_embed':
-                    embed = discord.Embed(title=request.form.get('embed_title') or None, description=request.form.get('embed_desc') or None, color=int(request.form.get('embed_color','#2d8a4e').lstrip('#'),16))
-                    if request.form.get('embed_image'): embed.set_image(url=request.form.get('embed_image'))
+                    embed = discord.Embed(
+                        title=request.form.get('embed_title') or None,
+                        description=request.form.get('embed_desc') or None,
+                        color=int(request.form.get('embed_color','#2d8a4e').lstrip('#'),16)
+                    )
+                    if request.form.get('embed_image'):
+                        embed.set_image(url=request.form.get('embed_image'))
                     ch = bot.get_channel(int(request.form.get('embed_channel',0)))
-                    if ch: await ch.send(embed=embed)
+                    if ch:
+                        await ch.send(embed=embed)
                 await db.close()
             run_on_loop(apply())
             message = "Saved."
         except Exception as e:
             message = f"Error: {str(e)}"
+    
     return manage_page(bot, guild_id, message)
+
 
 def run_dashboard(bot):
     app.config['bot'] = bot

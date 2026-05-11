@@ -24,6 +24,7 @@ class Database:
         async with self._lock:
             conn = await self.get_connection()
             schema = """
+            -- ========== GUILD CONFIGURATION ==========
             CREATE TABLE IF NOT EXISTS guild_config (
                 guild_id INTEGER PRIMARY KEY,
                 prefix TEXT DEFAULT ',,',
@@ -53,6 +54,7 @@ class Database:
                 join_gate INTEGER DEFAULT 0
             );
 
+            -- ========== MODERATION TABLES ==========
             CREATE TABLE IF NOT EXISTS modlogs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -110,6 +112,7 @@ class Database:
                 UNIQUE(user_id, guild_id, role_id)
             );
 
+            -- ========== FAKE PERMISSIONS ==========
             CREATE TABLE IF NOT EXISTS fake_permissions (
                 guild_id INTEGER NOT NULL,
                 target_id INTEGER NOT NULL,
@@ -119,6 +122,7 @@ class Database:
                 PRIMARY KEY (guild_id, target_id, permission_name)
             );
 
+            -- ========== STICKY MESSAGES ==========
             CREATE TABLE IF NOT EXISTS sticky_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -131,6 +135,7 @@ class Database:
                 embed_json TEXT
             );
 
+            -- ========== AUTO RESPONDERS ==========
             CREATE TABLE IF NOT EXISTS autoresponders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -153,6 +158,7 @@ class Database:
                 enabled INTEGER DEFAULT 1
             );
 
+            -- ========== FORMS SYSTEM ==========
             CREATE TABLE IF NOT EXISTS forms (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -190,6 +196,7 @@ class Database:
                 review_note TEXT
             );
 
+            -- ========== AFK & REMINDERS ==========
             CREATE TABLE IF NOT EXISTS afk_users (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER,
@@ -208,6 +215,7 @@ class Database:
                 reminded INTEGER DEFAULT 0
             );
 
+            -- ========== WEBHOOKS ==========
             CREATE TABLE IF NOT EXISTS webhook_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 webhook_id INTEGER NOT NULL,
@@ -218,6 +226,14 @@ class Database:
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             );
 
+            CREATE TABLE IF NOT EXISTS webhook_presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                json_data TEXT NOT NULL
+            );
+
+            -- ========== VOICE SYSTEM ==========
             CREATE TABLE IF NOT EXISTS temp_vc_channels (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -280,6 +296,7 @@ class Database:
                 duration INTEGER DEFAULT 0
             );
 
+            -- ========== ECONOMY SYSTEM ==========
             CREATE TABLE IF NOT EXISTS economy (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -309,6 +326,7 @@ class Database:
                 PRIMARY KEY (user_id, guild_id, item_id)
             );
 
+            -- ========== COMMAND SYSTEM ==========
             CREATE TABLE IF NOT EXISTS command_aliases (
                 guild_id INTEGER NOT NULL,
                 command_name TEXT NOT NULL,
@@ -316,6 +334,7 @@ class Database:
                 PRIMARY KEY (guild_id, alias)
             );
 
+            -- ========== MESSAGE TRACKING ==========
             CREATE TABLE IF NOT EXISTS message_edits (
                 channel_id INTEGER NOT NULL,
                 message_id INTEGER PRIMARY KEY,
@@ -325,6 +344,7 @@ class Database:
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             );
 
+            -- ========== EMBED PRESETS ==========
             CREATE TABLE IF NOT EXISTS embed_presets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -332,6 +352,7 @@ class Database:
                 json_data TEXT NOT NULL
             );
 
+            -- ========== SECURITY LOGS ==========
             CREATE TABLE IF NOT EXISTS security_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -341,6 +362,7 @@ class Database:
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             );
 
+            -- ========== GUILD SETTINGS ==========
             CREATE TABLE IF NOT EXISTS guild_settings (
                 guild_id INTEGER NOT NULL,
                 setting TEXT NOT NULL,
@@ -349,6 +371,7 @@ class Database:
                 PRIMARY KEY (guild_id, setting)
             );
 
+            -- ========== LEVELING SYSTEM ==========
             CREATE TABLE IF NOT EXISTS levels (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -368,6 +391,7 @@ class Database:
                 dm_on_level INTEGER DEFAULT 0
             );
 
+            -- ========== ROLE PERSISTENCE ==========
             CREATE TABLE IF NOT EXISTS role_persistence (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -375,6 +399,7 @@ class Database:
                 PRIMARY KEY (user_id, guild_id, role_id)
             );
 
+            -- ========== ACTIVITY ROLES ==========
             CREATE TABLE IF NOT EXISTS activity_roles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -383,6 +408,7 @@ class Database:
                 condition_value INTEGER NOT NULL
             );
 
+            -- ========== REACTION SYSTEM ==========
             CREATE TABLE IF NOT EXISTS reaction_tracking (
                 message_id INTEGER NOT NULL,
                 channel_id INTEGER NOT NULL,
@@ -407,13 +433,7 @@ class Database:
                 PRIMARY KEY (message_id, emoji)
             );
 
-            CREATE TABLE IF NOT EXISTS webhook_presets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                json_data TEXT NOT NULL
-            );
-
+            -- ========== MUSIC SCROBBLES ==========
             CREATE TABLE IF NOT EXISTS scrobbles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -424,7 +444,7 @@ class Database:
                 scrobbled_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
 
-            -- GIVEAWAY TABLES
+            -- ========== GIVEAWAY SYSTEM ==========
             CREATE TABLE IF NOT EXISTS giveaways (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -448,7 +468,7 @@ class Database:
                 UNIQUE(giveaway_id, user_id)
             );
 
-            -- SCHEDULED MESSAGES TABLE
+            -- ========== SCHEDULED MESSAGES ==========
             CREATE TABLE IF NOT EXISTS scheduled_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -463,7 +483,7 @@ class Database:
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 
-            -- USER STATS TABLES
+            -- ========== USER STATS ==========
             CREATE TABLE IF NOT EXISTS user_stats (
                 user_id INTEGER NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -481,6 +501,52 @@ class Database:
                 channel_id INTEGER NOT NULL,
                 join_time TIMESTAMP NOT NULL,
                 PRIMARY KEY (user_id, guild_id)
+            );
+
+            -- ========== WELCOME SYSTEM ==========
+            CREATE TABLE IF NOT EXISTS welcome_config (
+                guild_id INTEGER PRIMARY KEY,
+                enabled INTEGER DEFAULT 0,
+                welcome_channel INTEGER,
+                welcome_message TEXT,
+                leave_channel INTEGER,
+                leave_message TEXT,
+                use_webhook INTEGER DEFAULT 0,
+                webhook_name TEXT,
+                webhook_avatar TEXT,
+                selfdestruct INTEGER DEFAULT 0,
+                auto_role_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS welcome_greets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                use_webhook INTEGER DEFAULT 0,
+                webhook_name TEXT,
+                webhook_avatar TEXT
+            );
+
+            -- ========== BOOSTER SYSTEM ==========
+            CREATE TABLE IF NOT EXISTS booster_config (
+                guild_id INTEGER PRIMARY KEY,
+                enabled INTEGER DEFAULT 0,
+                announce_channel INTEGER,
+                message TEXT,
+                booster_role_id INTEGER,
+                base_role_id INTEGER,
+                color_mode TEXT DEFAULT 'solid',
+                color TEXT DEFAULT '2d8a4e'
+            );
+
+            CREATE TABLE IF NOT EXISTS booster_roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                owner_id INTEGER NOT NULL,
+                role_name TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             """
             await conn.executescript(schema)
