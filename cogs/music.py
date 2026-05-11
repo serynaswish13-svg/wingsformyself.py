@@ -16,24 +16,16 @@ import subprocess
 # ========== FFMPEG AUTO-DETECTION ==========
 def find_ffmpeg():
     """Find FFmpeg binary in common locations"""
-    # Check common paths
-    possible_paths = [
-        "ffmpeg",  # System PATH
-        "/usr/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ffmpeg-*-amd64-static", "ffmpeg"),
-    ]
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     
     # Look for extracted FFmpeg folder in project root
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for item in os.listdir(base_dir):
         if item.startswith("ffmpeg-") and item.endswith("-amd64-static"):
             ffmpeg_path = os.path.join(base_dir, item, "ffmpeg")
             if os.path.exists(ffmpeg_path):
                 return ffmpeg_path
-            ffprobe_path = os.path.join(base_dir, item, "ffprobe")
     
-    # Try which command
+    # Check system PATH
     try:
         result = subprocess.run(['which', 'ffmpeg'], capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
@@ -41,19 +33,26 @@ def find_ffmpeg():
     except:
         pass
     
-    return "ffmpeg"  # Fallback
+    return "ffmpeg"
 
 FFMPEG_PATH = find_ffmpeg()
 print(f"🎵 Using FFmpeg: {FFMPEG_PATH}")
 
-# FFmpeg options for music playback
+# Test FFmpeg
+try:
+    result = subprocess.run([FFMPEG_PATH, '-version'], capture_output=True, text=True)
+    print(f"✅ FFmpeg version: {result.stdout[:50]}...")
+except Exception as e:
+    print(f"❌ FFmpeg error: {e}")
+
+# FFmpeg options
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
     'options': '-vn',
     'executable': FFMPEG_PATH
 }
 
-# YouTube DL options with format selection
+# YouTube DL options
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
@@ -64,41 +63,6 @@ YDL_OPTIONS = {
     'ignoreerrors': True,
     'no_check_certificate': True
 }
-
-# Supported URL patterns
-URL_PATTERNS = {
-    'youtube': r'(https?://)?(www\.)?(youtube\.com|youtu\.be)/',
-    'soundcloud': r'(https?://)?(www\.)?soundcloud\.com/',
-    'spotify': r'(https?://)?(www\.)?open\.spotify\.com/',
-    'audiomack': r'(https?://)?(www\.)?audiomack\.com/',
-    'bandcamp': r'(https?://)?(www\.)?bandcamp\.com/',
-    'twitch': r'(https?://)?(www\.)?twitch\.tv/',
-    'vimeo': r'(https?://)?(www\.)?vimeo\.com/',
-    'facebook': r'(https?://)?(www\.)?facebook\.com/',
-    'mixcloud': r'(https?://)?(www\.)?mixcloud\.com/',
-    'tiktok': r'(https?://)?(www\.)?tiktok\.com/'
-}
-
-
-def is_url(text):
-    """Check if text is a URL"""
-    url_pattern = re.compile(
-        r'^https?://'
-        r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'
-        r'localhost|'
-        r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'
-        r'(?::\d+)?'
-        r'(?:/?|[/?]\S+)$', re.IGNORECASE)
-    return re.match(url_pattern, text) is not None
-
-
-def get_platform_name(url):
-    """Detect platform from URL"""
-    for platform, pattern in URL_PATTERNS.items():
-        if re.search(pattern, url, re.IGNORECASE):
-            return platform
-    return "unknown"
-
 
 class MusicControls(View):
     def __init__(self, ctx, bot, player):
@@ -184,9 +148,6 @@ class MusicPlayer:
         else:
             self.current = None
             self.is_playing = False
-            await asyncio.sleep(60)
-            if not self.queue and self.voice_client and not self.voice_client.is_playing():
-                await self.voice_client.disconnect()
 
     async def play_song(self, url, title, platform):
         def after_playing(error):
@@ -196,7 +157,13 @@ class MusicPlayer:
             asyncio.run_coroutine_threadsafe(self.play_next(), self.ctx.bot.loop)
 
         try:
-            source = await discord.FFmpegOpusAudio.from_probe(url, **FFMPEG_OPTIONS)
+            # Use FFmpegOpusAudio with explicit executable
+            source = await discord.FFmpegOpusAudio.from_probe(
+                url, 
+                before_options=FFMPEG_OPTIONS['before_options'],
+                options=FFMPEG_OPTIONS['options'],
+                executable=FFMPEG_PATH
+            )
             self.voice_client.play(source, after=after_playing)
             
             platform_icon = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "audiomack": "🎧", "file": "📁"}.get(platform, "🎶")
@@ -210,7 +177,8 @@ class MusicPlayer:
             await self.ctx.send(embed=embed)
             
         except Exception as e:
-            await self.ctx.send(f"```\nError: {e}\n```")
+            print(f"Playback error: {e}")
+            await self.ctx.send(f"```\nError playing: {str(e)[:100]}\n```")
             await self.play_next()
 
 
@@ -218,11 +186,6 @@ class Music(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.players = {}
-        
-    def get_player(self, ctx):
-        if ctx.guild.id not in self.players:
-            self.players[ctx.guild.id] = None
-        return self.players[ctx.guild.id]
 
     async def extract_audio_url(self, query):
         """Extract audio URL from various sources or search query"""
@@ -234,157 +197,89 @@ class Music(commands.Cog):
                 
                 title = info.get('title', 'Unknown')
                 url = info.get('url', info.get('webpage_url', query))
-                platform = get_platform_name(url)
+                
+                # Detect platform
+                if 'youtube' in url or 'youtu.be' in url:
+                    platform = "youtube"
+                elif 'soundcloud' in url:
+                    platform = "soundcloud"
+                elif 'spotify' in url:
+                    platform = "spotify"
+                else:
+                    platform = "unknown"
                 
                 return title, url, platform
             except Exception as e:
                 print(f"Extract error: {e}")
                 return None, None, None
 
-    async def handle_attachment(self, attachment):
-        """Download attachment and convert to audio stream"""
-        temp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as temp_file:
-                temp_path = temp_file.name
-            
-            async with aiohttp.ClientSession() as session:
-                async with session.get(attachment.url) as resp:
-                    with open(temp_path, 'wb') as f:
-                        while True:
-                            chunk = await resp.content.read(8192)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-            
-            with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
-                info = ydl.extract_info(temp_path, download=False)
-                title = info.get('title', attachment.filename)
-                url = info.get('url', temp_path)
-            
-            return title, url, "file"
-            
-        except Exception as e:
-            print(f"Attachment error: {e}")
-            return None, None, None
-        finally:
-            if temp_path and os.path.exists(temp_path):
-                try:
-                    os.unlink(temp_path)
-                except:
-                    pass
-
-    # ========== MUSIC PLAYBACK COMMANDS ==========
+    # ========== MUSIC COMMANDS ==========
     
     @commands.hybrid_command(name="play", aliases=["p"])
     async def play(self, ctx, *, query: str = None):
-        """Play a song - supports links, search, or attached video files"""
+        """Play a song - ,,play song name or URL"""
         
-        # Check for attachment
-        if ctx.message.attachments:
-            attachment = ctx.message.attachments[0]
-            if attachment.content_type and attachment.content_type.startswith('video/'):
-                await ctx.defer()
-                
-                if not ctx.author.voice:
-                    return await ctx.send("```\nJoin a voice channel first.\n```", ephemeral=True)
-                
-                voice_channel = ctx.author.voice.channel
-                voice_client = ctx.voice_client
-                
-                if not voice_client:
-                    voice_client = await voice_channel.connect()
-                
-                if ctx.author.voice.channel != voice_client.channel:
-                    return await ctx.send("```\nNot in same voice channel.\n```", ephemeral=True)
-                
-                await ctx.send("🍃 Processing video...")
-                
-                title, url, platform = await self.handle_attachment(attachment)
-                
-                if not title:
-                    return await ctx.send("```\nFailed to process video.\n```", ephemeral=True)
-                
-                player = self.players.get(ctx.guild.id)
-                if not player:
-                    player = MusicPlayer(ctx, voice_client)
-                    self.players[ctx.guild.id] = player
-                
-                player.queue.append((title, url, ctx.author.display_name, platform))
-                
-                if not voice_client.is_playing() and not player.is_playing:
-                    await player.play_next()
-                    await ctx.send(f"🍃 Added: **{title}**")
-                else:
-                    await ctx.send(f"🍃 Added to queue: **{title}** (Position: {len(player.queue)})")
-                return
-        
-        # Handle text query
         if not query:
             return await ctx.send("```\nUsage: ,,play song name or URL\n```", ephemeral=True)
         
+        # Check voice channel
         if not ctx.author.voice:
             return await ctx.send("```\nJoin a voice channel first.\n```", ephemeral=True)
         
         voice_channel = ctx.author.voice.channel
         voice_client = ctx.voice_client
         
+        # Join voice channel if not connected
         if not voice_client:
             voice_client = await voice_channel.connect()
+            await ctx.send(f"🔊 Joined {voice_channel.mention}", ephemeral=True)
         
+        # Check same voice channel
         if ctx.author.voice.channel != voice_client.channel:
-            return await ctx.send("```\nNot in same voice channel.\n```", ephemeral=True)
+            return await ctx.send("```\nYou are not in the same voice channel.\n```", ephemeral=True)
         
         await ctx.defer()
         
+        # Extract audio URL
         title, url, platform = await self.extract_audio_url(query)
         
         if not title:
-            return await ctx.send(f"```\nNo results for: {query}\n```", ephemeral=True)
+            return await ctx.send(f"```\nNo results found for: {query}\n```", ephemeral=True)
         
+        # Get or create player
         player = self.players.get(ctx.guild.id)
         if not player:
             player = MusicPlayer(ctx, voice_client)
             self.players[ctx.guild.id] = player
         
+        # Add to queue
         player.queue.append((title, url, ctx.author.display_name, platform))
         
+        # Start playing if not already
         if not voice_client.is_playing() and not player.is_playing:
             await player.play_next()
-            platform_icon = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "audiomack": "🎧"}.get(platform, "🎶")
-            await ctx.send(f"{platform_icon} Playing: **{title}**")
+            await ctx.send(f"▶️ Playing: **{title}**")
         else:
-            await ctx.send(f"🍃 Added to queue: **{title}** (Position: {len(player.queue)})")
+            await ctx.send(f"📋 Added to queue: **{title}** (Position: {len(player.queue)})")
 
-    @commands.hybrid_command(name="pause")
-    async def pause(self, ctx):
-        """Pause current song"""
-        if not ctx.voice_client:
-            return await ctx.send("```\nBot not in voice channel.\n```", ephemeral=True)
+    @commands.hybrid_command(name="join")
+    async def join(self, ctx):
+        """Bot joins your voice channel"""
+        if not ctx.author.voice:
+            return await ctx.send("```\nJoin a voice channel first.\n```", ephemeral=True)
         
-        if ctx.voice_client.is_playing():
-            ctx.voice_client.pause()
-            await ctx.send("⏸️ Paused.")
+        if ctx.voice_client:
+            await ctx.voice_client.move_to(ctx.author.voice.channel)
         else:
-            await ctx.send("```\nNothing playing.\n```", ephemeral=True)
-
-    @commands.hybrid_command(name="resume")
-    async def resume(self, ctx):
-        """Resume paused song"""
-        if not ctx.voice_client:
-            return await ctx.send("```\nBot not in voice channel.\n```", ephemeral=True)
+            await ctx.author.voice.channel.connect()
         
-        if ctx.voice_client.is_paused():
-            ctx.voice_client.resume()
-            await ctx.send("▶️ Resumed.")
-        else:
-            await ctx.send("```\nNothing paused.\n```", ephemeral=True)
+        await ctx.send(f"🔊 Joined {ctx.author.voice.channel.mention}", ephemeral=True)
 
-    @commands.hybrid_command(name="stop", aliases=["dc"])
-    async def stop(self, ctx):
-        """Stop music and leave voice channel"""
+    @commands.hybrid_command(name="leave", aliases=["dc"])
+    async def leave(self, ctx):
+        """Bot leaves voice channel"""
         if not ctx.voice_client:
-            return await ctx.send("```\nBot not in voice channel.\n```", ephemeral=True)
+            return await ctx.send("```\nBot is not in a voice channel.\n```", ephemeral=True)
         
         if ctx.guild.id in self.players:
             self.players[ctx.guild.id].queue.clear()
@@ -392,27 +287,56 @@ class Music(commands.Cog):
             del self.players[ctx.guild.id]
         
         await ctx.voice_client.disconnect()
-        await ctx.send("⏹️ Stopped and left.")
+        await ctx.send("🔇 Left voice channel.")
+
+    @commands.hybrid_command(name="pause")
+    async def pause(self, ctx):
+        """Pause current song"""
+        if not ctx.voice_client:
+            return await ctx.send("```\nBot is not in a voice channel.\n```", ephemeral=True)
+        
+        if ctx.voice_client.is_playing():
+            ctx.voice_client.pause()
+            await ctx.send("⏸️ Paused.")
+        else:
+            await ctx.send("```\nNothing is playing.\n```", ephemeral=True)
+
+    @commands.hybrid_command(name="resume")
+    async def resume(self, ctx):
+        """Resume paused song"""
+        if not ctx.voice_client:
+            return await ctx.send("```\nBot is not in a voice channel.\n```", ephemeral=True)
+        
+        if ctx.voice_client.is_paused():
+            ctx.voice_client.resume()
+            await ctx.send("▶️ Resumed.")
+        else:
+            await ctx.send("```\nNothing is paused.\n```", ephemeral=True)
 
     @commands.hybrid_command(name="skip", aliases=["next"])
     async def skip(self, ctx):
         """Skip current song"""
         if not ctx.voice_client or not ctx.voice_client.is_playing():
-            return await ctx.send("```\nNothing playing.\n```", ephemeral=True)
+            return await ctx.send("```\nNothing is playing.\n```", ephemeral=True)
         
         ctx.voice_client.stop()
         await ctx.send("⏭️ Skipped.")
+
+    @commands.hybrid_command(name="stop")
+    async def stop(self, ctx):
+        """Stop music and leave voice channel"""
+        await self.leave(ctx)
 
     @commands.hybrid_command(name="queue", aliases=["q"])
     async def queue(self, ctx):
         """Show music queue"""
         player = self.players.get(ctx.guild.id)
         if not player or not player.queue:
-            return await ctx.send("```\nQueue empty.\n```", ephemeral=True)
+            return await ctx.send("```\nQueue is empty.\n```", ephemeral=True)
         
         embed = discord.Embed(title="🍃 Queue", color=0x2d8a4e)
         queue_list = []
-        platform_icons = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "audiomack": "🎧", "file": "📁"}
+        platform_icons = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "file": "📁"}
         
         for i, (title, url, requester, platform) in enumerate(player.queue[:10], 1):
             icon = platform_icons.get(platform, "🎶")
@@ -426,13 +350,13 @@ class Music(commands.Cog):
 
     @commands.hybrid_command(name="nowplaying", aliases=["np"])
     async def nowplaying(self, ctx):
-        """Show current playing song with controls"""
+        """Show current playing song"""
         player = self.players.get(ctx.guild.id)
         if not player or not player.current:
-            return await ctx.send("```\nNothing playing.\n```", ephemeral=True)
+            return await ctx.send("```\nNothing is playing.\n```", ephemeral=True)
         
         title, url, requester, platform = player.current
-        platform_icon = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "audiomack": "🎧", "file": "📁"}.get(platform, "🎶")
+        platform_icon = {"youtube": "📺", "soundcloud": "🎵", "spotify": "🟢", "file": "📁"}.get(platform, "🎶")
         
         embed = discord.Embed(
             title="🍃 Now Playing",
@@ -443,19 +367,6 @@ class Music(commands.Cog):
         
         view = MusicControls(ctx, self.bot, player)
         await ctx.send(embed=embed, view=view)
-
-    @commands.hybrid_command(name="join")
-    async def join(self, ctx):
-        """Bot joins your voice channel"""
-        if not ctx.author.voice:
-            return await ctx.send("```\nJoin a voice channel first.\n```", ephemeral=True)
-        
-        if ctx.voice_client:
-            await ctx.voice_client.move_to(ctx.author.voice.channel)
-        else:
-            await ctx.author.voice.channel.connect()
-        
-        await ctx.send(f"🍃 Joined {ctx.author.voice.channel.mention}")
 
     @commands.hybrid_command(name="volume", aliases=["vol"])
     async def volume(self, ctx, level: int = None):
@@ -497,75 +408,6 @@ class Music(commands.Cog):
             await ctx.send("🔁 Loop on - current song will repeat.")
         else:
             await ctx.send("🔁 Loop off.")
-
-    # ========== SCROBBLE SYSTEM ==========
-    
-    @commands.hybrid_command(name="scrobble", aliases=["sc", "scr"])
-    async def scrobble(self, ctx, platform: str = None, *, song: str = None):
-        """Scrobble a song - ,,scrobble am Song by Artist"""
-        
-        # Check for attachment
-        if ctx.message.attachments:
-            attachment = ctx.message.attachments[0]
-            if attachment.content_type and attachment.content_type.startswith('video/'):
-                title = attachment.filename.rsplit('.', 1)[0]
-                song_name = title
-                artist = "Unknown"
-                platform = "file"
-            else:
-                title = attachment.filename
-                song_name = title
-                artist = "Unknown"
-                platform = "file"
-        else:
-            if not song and platform:
-                song = platform
-                platform = "am"
-
-            if not song:
-                return await ctx.send(
-                    "```\nUsage: ,,scrobble am Song by Artist\nOr attach a video file to scrobble.\n```",
-                    ephemeral=True
-                )
-
-            platform = platform.lower() if platform else "am"
-            if platform not in ("am", "sc", "sp", "file"):
-                platform = "am"
-
-            artist = None
-            song_name = song
-            for sep in [" by ", " - ", " – "]:
-                if sep in song:
-                    parts = song.split(sep, 1)
-                    song_name = parts[0].strip()
-                    artist = parts[1].strip() if len(parts) > 1 else None
-                    break
-
-        platform_names = {"am": "Audiomack", "sc": "SoundCloud", "sp": "Spotify", "file": "Local File"}
-        platform_colors = {"am": 0x19c463, "sc": 0xff5500, "sp": 0x1db954, "file": 0x2d8a4e}
-        platform_links = {
-            "am": f"https://audiomack.com/search?q={song_name.replace(' ', '+')}",
-            "sc": f"https://soundcloud.com/search?q={song_name.replace(' ', '+')}",
-            "sp": f"https://open.spotify.com/search/{song_name.replace(' ', '%20')}",
-            "file": "#"
-        }
-
-        db = Database()
-        await db.execute(
-            "INSERT INTO scrobbles (user_id, guild_id, song_name, artist, platform, scrobbled_at) VALUES (?,?,?,?,?,?)",
-            (ctx.author.id, ctx.guild.id, song_name, artist, platform, datetime.utcnow().isoformat())
-        )
-        await db.close()
-
-        embed = discord.Embed(
-            description=f"🍃 **{ctx.author.display_name}** scrobbled on {platform_names.get(platform, 'Unknown')}",
-            color=platform_colors.get(platform, 0x2d8a4e)
-        )
-        embed.add_field(name="Song", value=f"[{song_name}]({platform_links.get(platform, '#')})", inline=True)
-        if artist:
-            embed.add_field(name="Artist", value=artist, inline=True)
-        embed.set_footer(text=f"{platform_names.get(platform, 'Unknown')} • {datetime.utcnow().strftime('%H:%M')}")
-        await ctx.send(embed=embed)
 
 
 async def setup(bot):
