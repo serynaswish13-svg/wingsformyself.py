@@ -14,13 +14,13 @@ class StatsSelect(Select):
         self.user_id = user_id
         self.guild_id = guild_id
         options = [
-            discord.SelectOption(label="Overview", description="Total stats summary", emoji="📊"),
-            discord.SelectOption(label="Messages", description="Message count & activity", emoji="💬"),
-            discord.SelectOption(label="Voice", description="Voice time & activity", emoji="🎙️"),
-            discord.SelectOption(label="Level", description="XP & level progress", emoji="📈"),
-            discord.SelectOption(label="Leaderboard", description="Server rankings", emoji="🏆"),
+            discord.SelectOption(label="Overview", description="Total stats", emoji="📊"),
+            discord.SelectOption(label="Messages", description="Message count", emoji="💬"),
+            discord.SelectOption(label="Voice", description="Voice time", emoji="🎙️"),
+            discord.SelectOption(label="Level", description="XP progress", emoji="📈"),
+            discord.SelectOption(label="Leaderboard", description="Server ranks", emoji="🏆"),
         ]
-        super().__init__(placeholder="Select stats category...", options=options)
+        super().__init__(placeholder="Select a category...", options=options)
 
     async def callback(self, interaction):
         if interaction.user.id != self.user_id:
@@ -44,26 +44,6 @@ class StatsView(View):
     def __init__(self, user_id, guild_id):
         super().__init__(timeout=120)
         self.add_item(StatsSelect(user_id, guild_id))
-
-class HelpSelect(Select):
-    def __init__(self, categories, bot):
-        self.categories = categories
-        self.bot = bot
-        options = [discord.SelectOption(label=name) for name in categories.keys()]
-        super().__init__(placeholder="Select a category...", options=options)
-
-    async def callback(self, interaction):
-        cat = self.values[0]
-        cat_data = self.categories[cat]
-        embed = discord.Embed(title=f"🍃 {cat}", description=cat_data['description'], color=cat_data['color'])
-        for cmd, desc, usage in cat_data['commands']:
-            embed.add_field(name=f"`,,{cmd}`", value=f"{desc}\n{usage}", inline=False)
-        await interaction.response.edit_message(embed=embed, view=self.view)
-
-class HelpView(View):
-    def __init__(self, categories, bot):
-        super().__init__(timeout=120)
-        self.add_item(HelpSelect(categories, bot))
 
 class SnipeView(View):
     def __init__(self, messages, user):
@@ -257,9 +237,9 @@ class Utility(commands.Cog):
         await db.close()
 
     # ========== STATS COMMANDS ==========
-    @commands.hybrid_command(name="stats", aliases=["mystats"])
-    async def mystats(self, ctx, user: discord.Member = None):
-        """Show user stats with interactive menu"""
+    @commands.group(name="stats", aliases=["ms"], invoke_without_command=True)
+    async def stats(self, ctx, user: discord.Member = None):
+        """View user stats - ,,stats @user"""
         target = user or ctx.author
         await self.ensure_stats(target.id, ctx.guild.id)
         view = StatsView(target.id, ctx.guild.id)
@@ -281,13 +261,10 @@ class Utility(commands.Cog):
         stats = await db.fetch("SELECT messages, last_active FROM user_stats WHERE user_id=? AND guild_id=?", (user_id, guild_id))
         await db.close()
         if not stats:
-            embed = await self.stats_embed(user_id, guild_id, "Messages", [("💬 Total", "0")])
+            embed = await self.stats_embed(user_id, guild_id, "Messages", [("Total", "0")])
         else:
             last = "Never" if not stats['last_active'] else format_date(datetime.fromisoformat(stats['last_active']) if isinstance(stats['last_active'], str) else stats['last_active'])
-            embed = await self.stats_embed(user_id, guild_id, "Messages", [
-                ("💬 Total", f"```{stats['messages']:,}```"),
-                ("🕐 Last Active", f"```{last}```")
-            ])
+            embed = await self.stats_embed(user_id, guild_id, "Messages", [("Total", f"```{stats['messages']:,}```"), ("Last Active", f"```{last}```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def voice_stats(self, interaction, user_id, guild_id):
@@ -295,13 +272,10 @@ class Utility(commands.Cog):
         stats = await db.fetch("SELECT voice_time FROM user_stats WHERE user_id=? AND guild_id=?", (user_id, guild_id))
         await db.close()
         if not stats or stats['voice_time'] == 0:
-            embed = await self.stats_embed(user_id, guild_id, "Voice", [("🎙️ Time", "0 hours")])
+            embed = await self.stats_embed(user_id, guild_id, "Voice", [("Time", "0 hours")])
         else:
             hours = stats['voice_time'] / 3600
-            embed = await self.stats_embed(user_id, guild_id, "Voice", [
-                ("🎙️ Total", f"```{format_duration(stats['voice_time'])}```"),
-                ("📊 Hours", f"```{hours:.1f} hours```")
-            ])
+            embed = await self.stats_embed(user_id, guild_id, "Voice", [("Total", f"```{format_duration(stats['voice_time'])}```"), ("Hours", f"```{hours:.1f}h```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def level_stats(self, interaction, user_id, guild_id):
@@ -309,16 +283,12 @@ class Utility(commands.Cog):
         stats = await db.fetch("SELECT xp, level FROM user_stats WHERE user_id=? AND guild_id=?", (user_id, guild_id))
         await db.close()
         if not stats:
-            embed = await self.stats_embed(user_id, guild_id, "Level", [("📈 Level", "1"), ("✨ XP", "0")])
+            embed = await self.stats_embed(user_id, guild_id, "Level", [("Level", "1"), ("XP", "0")])
         else:
             needed = 5 * (stats['level'] ** 2) + 50 * stats['level'] + 100
             progress = int((stats['xp'] / needed) * 100)
             bar = "█" * (progress // 5) + "░" * (20 - (progress // 5))
-            embed = await self.stats_embed(user_id, guild_id, "Level", [
-                ("📈 Level", f"```{stats['level']}```"),
-                ("✨ XP", f"```{stats['xp']} / {needed}```"),
-                ("📊 Progress", f"```{bar} {progress}%```")
-            ])
+            embed = await self.stats_embed(user_id, guild_id, "Level", [("Level", f"```{stats['level']}```"), ("XP", f"```{stats['xp']} / {needed}```"), ("Progress", f"```{bar} {progress}%```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def leaderboard_stats(self, interaction, guild_id):
@@ -336,9 +306,9 @@ class Utility(commands.Cog):
             embed.add_field(name=f"{medal} {name} (Lv {row['level']})", value=f"```💬 {row['messages']:,} msgs | 🎙️ {voice_hours:.1f}h```", inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    # ========== BASIC UTILITY COMMANDS ==========
-    @commands.hybrid_command(name="si")
-    async def serverinfo(self, ctx):
+    # ========== UTILITY COMMANDS ==========
+    @commands.command(name="server", aliases=["si", "serverinfo"])
+    async def server(self, ctx):
         """Server information"""
         g = ctx.guild
         embed = discord.Embed(color=0x2d8a4e, timestamp=datetime.utcnow())
@@ -352,7 +322,7 @@ class Utility(commands.Cog):
         embed.set_thumbnail(url=g.icon.url if g.icon else None)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="av", aliases=["avatar"])
+    @commands.command(name="avatar", aliases=["av"])
     async def avatar(self, ctx, user: discord.Member = None):
         """Show user avatar"""
         target = user or ctx.author
@@ -361,7 +331,7 @@ class Utility(commands.Cog):
         embed.set_footer(text=f"ID: {target.id}")
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="sav")
+    @commands.command(name="serveravatar", aliases=["sav"])
     async def server_avatar(self, ctx):
         """Show server icon"""
         g = ctx.guild
@@ -371,7 +341,7 @@ class Utility(commands.Cog):
         embed.set_image(url=g.icon.url)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="banner")
+    @commands.command(name="banner")
     async def banner(self, ctx, user: discord.Member = None):
         """Show user banner"""
         target = user or ctx.author
@@ -382,7 +352,7 @@ class Utility(commands.Cog):
         embed.set_image(url=user_data.banner.url)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="sbanner")
+    @commands.command(name="serverbanner", aliases=["sbanner"])
     async def server_banner(self, ctx):
         """Show server banner"""
         g = ctx.guild
@@ -392,15 +362,15 @@ class Utility(commands.Cog):
         embed.set_image(url=g.banner.url)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="ping")
+    @commands.command(name="ping")
     async def ping(self, ctx):
         await ctx.send(f"🍃 Pong `{round(self.bot.latency*1000)}ms`")
 
-    @commands.hybrid_command(name="uptime")
+    @commands.command(name="uptime")
     async def uptime(self, ctx):
         await ctx.send(f"🍃 Uptime `{format_duration(int(time.time()-self.start_time))}`")
 
-    @commands.hybrid_command(name="dashboard")
+    @commands.command(name="dashboard")
     async def dashboard(self, ctx):
         embed = discord.Embed(title="🍃 Dashboard", description="Manage your server from your browser.", color=0x2d8a4e)
         embed.add_field(name="Features", value="Prefix, leveling, automod, vanity, voice, modlogs", inline=False)
@@ -408,8 +378,8 @@ class Utility(commands.Cog):
         view.add_item(Button(label="Open", url="https://wingsformyself-py.onrender.com", style=discord.ButtonStyle.green))
         await ctx.send(embed=embed, view=view)
 
-    @commands.hybrid_command(name="userinfo", aliases=["whois", "memberinfo"])
-    async def userinfo(self, ctx, user: discord.Member = None):
+    @commands.command(name="user", aliases=["userinfo", "whois", "memberinfo"])
+    async def user(self, ctx, user: discord.Member = None):
         """Get user information"""
         t = user or ctx.author
         embed = discord.Embed(color=t.color if t.color.value != 0 else 0x2d8a4e)
@@ -421,7 +391,7 @@ class Utility(commands.Cog):
         embed.set_thumbnail(url=t.display_avatar.url)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="invite")
+    @commands.command(name="invite")
     async def invite(self, ctx):
         """Invite the bot to your server"""
         embed = discord.Embed(title="🍃 Invite", color=0x2d8a4e)
@@ -430,7 +400,7 @@ class Utility(commands.Cog):
         view.add_item(Button(label="Support", url="https://discord.gg/xtcy", style=discord.ButtonStyle.blurple))
         await ctx.send(embed=embed, view=view)
 
-    @commands.hybrid_command(name="afk")
+    @commands.command(name="afk")
     async def afk(self, ctx, *, reason: str = "AFK"):
         """Set AFK status"""
         db = Database()
@@ -440,7 +410,7 @@ class Utility(commands.Cog):
         self.afk_recent[ctx.author.id] = time.time()
         await ctx.send(f"🍃 {ctx.author.mention} AFK: {reason}")
 
-    @commands.hybrid_command(name="remind")
+    @commands.command(name="remind")
     async def remind(self, ctx, time_str: str, *, msg: str = "Reminder"):
         """Set a reminder - ,,remind 10m Wake up"""
         parsed = parse_time(time_str)
@@ -472,7 +442,7 @@ class Utility(commands.Cog):
                 pass
             await asyncio.sleep(10)
 
-    @commands.hybrid_command(name="snipe")
+    @commands.command(name="snipe")
     async def snipe(self, ctx, channel: discord.TextChannel = None):
         """Snipe deleted messages"""
         ch = channel or ctx.channel
@@ -482,8 +452,8 @@ class Utility(commands.Cog):
         view = SnipeView(cache[ch.id], ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
 
-    @commands.hybrid_command(name="es")
-    async def es(self, ctx, channel: discord.TextChannel = None):
+    @commands.command(name="editsnipe", aliases=["es"])
+    async def editsnipe(self, ctx, channel: discord.TextChannel = None):
         """Edit snipe - see edited messages"""
         ch = channel or ctx.channel
         cache = getattr(self.bot, 'esnipe_cache', {})
@@ -492,7 +462,7 @@ class Utility(commands.Cog):
         view = ESnipeView(cache[ch.id], ctx.author)
         await ctx.send(embed=view.build_embed(0), view=view)
 
-    @commands.hybrid_command(name="clearsnipe")
+    @commands.command(name="clearsnipe")
     @commands.has_permissions(manage_messages=True)
     async def clearsnipe(self, ctx, channel: discord.TextChannel = None):
         """Clear sniped messages"""
@@ -502,9 +472,9 @@ class Utility(commands.Cog):
             del cache[ch.id]
             await ctx.send("🍃 Snipes cleared.", ephemeral=True)
         else:
-            await ctx.send("No snipes to clear.", ephemeral=True)
+            await ctx.send("No snipes.", ephemeral=True)
 
-    @commands.hybrid_command(name="embed")
+    @commands.command(name="embed")
     async def embed_builder(self, ctx, *, json_input: str):
         """Send a custom embed from JSON"""
         try:
@@ -513,7 +483,7 @@ class Utility(commands.Cog):
         except:
             await ctx.send("Invalid JSON.", ephemeral=True)
 
-    @commands.hybrid_command(name="autopublish")
+    @commands.command(name="autopublish")
     @commands.has_permissions(manage_messages=True)
     async def autopublish(self, ctx, channel: discord.TextChannel = None):
         """Auto-publish messages in announcement channels"""
@@ -560,8 +530,8 @@ class Utility(commands.Cog):
             await db.execute("UPDATE economy SET bank=? WHERE user_id=? AND guild_id=?", (bank, uid, gid))
         await db.close()
 
-    @commands.hybrid_command(name="bal")
-    async def bal(self, ctx, user: discord.Member = None):
+    @commands.command(name="balance", aliases=["bal", "money"])
+    async def balance(self, ctx, user: discord.Member = None):
         """Check your balance"""
         u = user or ctx.author
         acc = await self.get_account(u.id, ctx.guild.id)
@@ -571,7 +541,7 @@ class Utility(commands.Cog):
         embed.add_field(name="Net", value=f"```{acc['wallet'] + acc['bank']:,} coins```", inline=True)
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="daily")
+    @commands.command(name="daily")
     @commands.cooldown(1, 86400, commands.BucketType.user)
     async def daily(self, ctx):
         """Claim daily reward"""
@@ -583,7 +553,7 @@ class Utility(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Daily +{amount}")
 
-    @commands.hybrid_command(name="work")
+    @commands.command(name="work")
     @commands.cooldown(1, 3600, commands.BucketType.user)
     async def work(self, ctx):
         """Work for coins"""
@@ -592,7 +562,7 @@ class Utility(commands.Cog):
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] + amount)
         await ctx.send(f"🍃 Work +{amount}")
 
-    @commands.hybrid_command(name="deposit")
+    @commands.command(name="deposit")
     async def deposit(self, ctx, amount: str):
         """Deposit coins to bank"""
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
@@ -602,7 +572,7 @@ class Utility(commands.Cog):
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] - amt, bank=acc['bank'] + amt)
         await ctx.send(f"🍃 Deposited {amt}")
 
-    @commands.hybrid_command(name="withdraw")
+    @commands.command(name="withdraw")
     async def withdraw(self, ctx, amount: str):
         """Withdraw coins from bank"""
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
@@ -612,7 +582,7 @@ class Utility(commands.Cog):
         await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] + amt, bank=acc['bank'] - amt)
         await ctx.send(f"🍃 Withdrew {amt}")
 
-    @commands.hybrid_command(name="give")
+    @commands.command(name="give")
     async def give(self, ctx, user: discord.Member, amount: int):
         """Give coins to another user"""
         if amount <= 0:
@@ -625,7 +595,7 @@ class Utility(commands.Cog):
         await self.update_balance(user.id, ctx.guild.id, wallet=receiver['wallet'] + amount)
         await ctx.send(f"🍃 Gave {amount} to {user.mention}")
 
-    @commands.hybrid_command(name="rob")
+    @commands.command(name="rob")
     @commands.cooldown(1, 7200, commands.BucketType.user)
     async def rob(self, ctx, user: discord.Member):
         """Try to rob another user"""
@@ -647,104 +617,36 @@ class Utility(commands.Cog):
             await ctx.send(f"🍃 Caught! Fined {fine}")
 
     # ========== HELP COMMAND ==========
-    @commands.hybrid_command(name="help")
-    async def help_cmd(self, ctx):
+    @commands.command(name="help")
+    async def help(self, ctx):
         """Show help menu"""
-        categories = {
-            "Stats": {"color": 0x2d8a4e, "description": "Statistics", "commands": [
-                ("stats", "User stats with dropdown", "`,,stats @user`"),
-                ("si", "Server information", "`,,si`"),
-                ("av", "User avatar", "`,,av @user`"),
-                ("sav", "Server icon", "`,,sav`"),
-                ("banner", "User banner", "`,,banner @user`"),
-                ("sbanner", "Server banner", "`,,sbanner`")
-            ]},
-            "Moderation": {"color": 0xc62828, "description": "Moderation", "commands": [
-                ("ban", "Ban user", "`,,ban @user reason`"),
-                ("kick", "Kick user", "`,,kick @user reason`"),
-                ("timeout", "Timeout user", "`,,timeout @user 1h`"),
-                ("rmute", "Reaction mute", "`,,rmute @user reason`"),
-                ("imute", "Image mute", "`,,imute @user reason`"),
-                ("jail", "Jail user", "`,,jail @user 1h reason`"),
-                ("warn", "Warn user", "`,,warn @user reason`"),
-                ("purge", "Delete messages", "`,,purge 50`"),
-                ("lock", "Lock channel", "`,,lock`"),
-                ("modsetup", "Setup mod system", "`,,modsetup`")
-            ]},
-            "Voice": {"color": 0x2d8a4e, "description": "Temp Voice", "commands": [
-                ("vcsetup", "Setup VC system", "`,,vcsetup`"),
-                ("vcname", "Rename VC", "`,,vcname Room`"),
-                ("vclimit", "Set limit", "`,,vclimit 10`"),
-                ("vclock", "Lock VC", "`,,vclock`"),
-                ("vckick", "Kick from VC", "`,,vckick @user`"),
-                ("vcclaim", "Claim VC", "`,,vcclaim`"),
-                ("vctransfer", "Transfer VC", "`,,vctransfer @user`")
-            ]},
-            "Economy": {"color": 0xffd700, "description": "Economy", "commands": [
-                ("bal", "Check balance", "`,,bal`"),
-                ("daily", "Daily reward", "`,,daily`"),
-                ("work", "Work for coins", "`,,work`"),
-                ("deposit", "Deposit to bank", "`,,deposit 100`"),
-                ("withdraw", "Withdraw from bank", "`,,withdraw 100`"),
-                ("give", "Give coins", "`,,give @user 100`"),
-                ("rob", "Rob user", "`,,rob @user`")
-            ]},
-            "Leveling": {"color": 0x2d8a4e, "description": "Leveling", "commands": [
-                ("rank", "Check rank", "`,,rank`"),
-                ("lb", "Leaderboard", "`,,lb`"),
-                ("lc", "Level config", "`,,lc xp 20`")
-            ]},
-            "Roles": {"color": 0x2d8a4e, "description": "Roles", "commands": [
-                ("r give", "Give role", "`,,r give @user @role`"),
-                ("r take", "Take role", "`,,r take @user @role`"),
-                ("wl", "Welcome messages", "`,,wl channel #welcome`"),
-                ("autorole", "Auto role on join", "`,,autorole add @role`")
-            ]},
-            "Activity": {"color": 0xff9800, "description": "Activity Roles", "commands": [
-                ("ar add", "Add activity role", "`,,ar add @role msg 100`"),
-                ("ar remove", "Remove activity role", "`,,ar remove @role`"),
-                ("ar check", "Check progress", "`,,ar check @user`")
-            ]},
-            "Reactions": {"color": 0x2196f3, "description": "Reactions", "commands": [
-                ("rr", "Reaction role", "`,,rr <msgID> :emoji: @role`"),
-                ("pop", "Popularity system", "`,,pop on`")
-            ]},
-            "Webhooks": {"color": 0x9c27b0, "description": "Webhooks", "commands": [
-                ("webhook", "Webhook UI", "`,,webhook`"),
-                ("whcreate", "Create webhook", "`,,whcreate name`"),
-                ("whsend", "Send via webhook", "`,,whsend #channel message`"),
-                ("whlist", "List webhooks", "`,,whlist`")
-            ]},
-            "Music": {"color": 0x2d8a4e, "description": "Music", "commands": [
-                ("play", "Play a song", "`,,play song name`"),
-                ("pause", "Pause playback", "`,,pause`"),
-                ("resume", "Resume playback", "`,,resume`"),
-                ("skip", "Skip current song", "`,,skip`"),
-                ("stop", "Stop and leave", "`,,stop`"),
-                ("queue", "Show queue", "`,,queue`"),
-                ("np", "Now playing", "`,,np`")
-            ]},
-            "Utility": {"color": 0x2d8a4e, "description": "Utility", "commands": [
-                ("snipe", "Snipe deleted", "`,,snipe`"),
-                ("es", "Edit snipe", "`,,es`"),
-                ("afk", "AFK status", "`,,afk reason`"),
-                ("remind", "Set reminder", "`,,remind 10m text`"),
-                ("dashboard", "Web dashboard", "`,,dashboard`"),
-                ("embed", "Send embed", "`,,embed {json}`"),
-                ("ping", "Bot latency", "`,,ping`")
-            ]},
-            "Settings": {"color": 0x2d8a4e, "description": "Settings", "commands": [
-                ("prefix", "Change prefix", "`,,prefix !`"),
-                ("alias", "Command alias", "`,,alias add ban b`"),
-                ("fp", "Fake permissions", "`,,fp add @user kick`")
-            ]}
-        }
+        # Build categories dynamically
+        categories = {}
         
-        view = HelpView(categories, self.bot)
-        embed = discord.Embed(title="🍃 Help", description=f"```\n{self.bot.user.name}\nSelect a category below\nPrefix: ,,\n{len(categories)} categories\n```", color=0x2d8a4e, timestamp=datetime.utcnow())
+        for cmd in self.bot.commands:
+            if cmd.hidden or not cmd.name:
+                continue
+            cog_name = cmd.cog_name if cmd.cog_name else "Other"
+            if cog_name not in categories:
+                categories[cog_name] = []
+            categories[cog_name].append((cmd.name, cmd.brief or "No description", f"`,,{cmd.name}`"))
+        
+        embed = discord.Embed(
+            title="🍃 Help",
+            description=f"```\n{self.bot.user.name}\nPrefix: ,,\n{len(self.bot.commands)} commands\n```",
+            color=0x2d8a4e,
+            timestamp=datetime.utcnow()
+        )
         embed.set_thumbnail(url=self.bot.user.display_avatar.url)
         embed.set_footer(text=f"🍃 {ctx.author.name}", icon_url=ctx.author.display_avatar.url)
-        await ctx.send(embed=embed, view=view)
+        
+        for cog_name, cmds in list(categories.items())[:12]:
+            cmd_list = "\n".join([f"`{c[0]}` - {c[1][:30]}" for c in cmds[:5]])
+            if len(cmds) > 5:
+                cmd_list += f"\n... and {len(cmds)-5} more"
+            embed.add_field(name=cog_name, value=cmd_list, inline=True)
+        
+        await ctx.send(embed=embed)
 
 
 async def setup(bot):

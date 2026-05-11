@@ -10,34 +10,31 @@ class WebhookManager(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="webhook", aliases=["wh"])
+    @commands.group(name="webhook", aliases=["wh"], invoke_without_command=True)
     @commands.has_permissions(manage_webhooks=True)
     @commands.bot_has_permissions(manage_webhooks=True)
-    async def webhook_panel(self, ctx):
-        """Open webhook management panel"""
+    async def webhook(self, ctx):
+        """Webhook management commands"""
         embed = discord.Embed(
-            title="🍃 Webhook Manager",
-            description="```\nSelect an action from the buttons below.\n```",
+            title="🍃 Webhooks",
+            description="```\n,,webhook create <name> [#channel]   - Create webhook\n,,webhook send <name> <message>       - Send via webhook\n,,webhook list                        - List webhooks\n,,webhook info <name/id>              - Webhook info\n,,webhook delete <name/id>            - Delete webhook\n,,webhook panel                       - Open interactive panel\n```",
             color=0x9c27b0
         )
-        view = WebhookMainView(ctx)
-        await ctx.send(embed=embed, view=view, ephemeral=True)
+        await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.hybrid_command(name="whcreate", aliases=["webhookcreate"])
-    @commands.has_permissions(manage_webhooks=True)
-    async def whcreate(self, ctx, name: str, channel: discord.TextChannel = None):
-        """Create a webhook - ,,whcreate name #channel"""
+    @webhook.command(name="create", aliases=["new"])
+    async def wh_create(self, ctx, name: str, channel: discord.TextChannel = None):
+        """Create a webhook - ,,webhook create MyWebhook #channel"""
         target = channel or ctx.channel
         try:
             wh = await target.create_webhook(name=name, reason=f"Created by {ctx.author}")
-            await ctx.send(f"Webhook `{wh.name}` created in {target.mention}", ephemeral=True)
+            await ctx.send(f"✅ Webhook `{wh.name}` created in {target.mention}", ephemeral=True)
         except Exception as e:
             await ctx.send(f"```\nError: {e}\n```", ephemeral=True)
 
-    @commands.hybrid_command(name="whsend", aliases=["webhooksend"])
-    @commands.has_permissions(manage_webhooks=True)
-    async def whsend(self, ctx, webhook_name: str, *, content: str):
-        """Send a message via webhook - ,,whsend name Hello"""
+    @webhook.command(name="send")
+    async def wh_send(self, ctx, webhook_name: str, *, content: str):
+        """Send a message via webhook - ,,webhook send MyWebhook Hello"""
         webhooks = await ctx.guild.webhooks()
         wh = next((w for w in webhooks if w.name.lower() == webhook_name.lower() or str(w.id) == webhook_name), None)
         if not wh:
@@ -51,32 +48,27 @@ class WebhookManager(commands.Cog):
         except Exception as e:
             await ctx.send(f"```\nError: {e}\n```", ephemeral=True)
 
-    @commands.hybrid_command(name="whdelete", aliases=["webhookdelete"])
-    @commands.has_permissions(manage_webhooks=True)
-    async def whdelete(self, ctx, *, name_or_id: str):
-        """Delete a webhook - ,,whdelete name or ,,whdelete 123456789"""
+    @webhook.command(name="delete", aliases=["remove"])
+    async def wh_delete(self, ctx, *, name_or_id: str):
+        """Delete a webhook - ,,webhook delete MyWebhook"""
         webhooks = await ctx.guild.webhooks()
         wh = next((w for w in webhooks if w.name.lower() == name_or_id.lower() or str(w.id) == name_or_id), None)
         if not wh:
             return await ctx.send("```\nWebhook not found.\n```", ephemeral=True)
         try:
             await wh.delete()
-            await ctx.send("Webhook deleted.", ephemeral=True)
+            await ctx.send("✅ Webhook deleted.", ephemeral=True)
         except Exception as e:
             await ctx.send(f"```\nError: {e}\n```", ephemeral=True)
 
-    @commands.hybrid_command(name="whlist", aliases=["webhooklist", "whs"])
-    async def whlist(self, ctx):
+    @webhook.command(name="list", aliases=["ls"])
+    async def wh_list(self, ctx):
         """List all webhooks in the server"""
         webhooks = await ctx.guild.webhooks()
         if not webhooks:
             return await ctx.send("```\nNo webhooks found.\n```", ephemeral=True)
         
-        embed = discord.Embed(
-            title="🍃 Webhooks",
-            description=f"```\nTotal: {len(webhooks)}\n```",
-            color=0x9c27b0
-        )
+        embed = discord.Embed(title="🍃 Webhooks", description=f"```\nTotal: {len(webhooks)}\n```", color=0x9c27b0)
         for wh in webhooks:
             embed.add_field(
                 name=wh.name,
@@ -85,10 +77,9 @@ class WebhookManager(commands.Cog):
             )
         await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.hybrid_command(name="whinfo", aliases=["webhookinfo"])
-    @commands.has_permissions(manage_webhooks=True)
-    async def whinfo(self, ctx, *, name_or_id: str):
-        """Get info about a webhook"""
+    @webhook.command(name="info")
+    async def wh_info(self, ctx, *, name_or_id: str):
+        """Get info about a webhook - ,,webhook info MyWebhook"""
         webhooks = await ctx.guild.webhooks()
         wh = next((w for w in webhooks if w.name.lower() == name_or_id.lower() or str(w.id) == name_or_id), None)
         if not wh:
@@ -101,6 +92,17 @@ class WebhookManager(commands.Cog):
         if wh.user:
             embed.add_field(name="Created By", value=f"```\n{wh.user}\n```", inline=True)
         await ctx.send(embed=embed, ephemeral=True)
+
+    @webhook.command(name="panel")
+    async def wh_panel(self, ctx):
+        """Open interactive webhook panel"""
+        embed = discord.Embed(
+            title="🍃 Webhook Panel",
+            description="```\nSelect an action from the buttons below.\n```",
+            color=0x9c27b0
+        )
+        view = WebhookMainView(ctx)
+        await ctx.send(embed=embed, view=view, ephemeral=True)
 
 
 # ========== UI VIEWS ==========
@@ -118,12 +120,10 @@ class WebhookMainView(View):
 
     @discord.ui.button(label="Create", style=discord.ButtonStyle.success, row=0)
     async def create_btn(self, interaction, button):
-        """Create a new webhook"""
         await interaction.response.send_modal(WebhookCreateModal(self.ctx))
 
     @discord.ui.button(label="Send", style=discord.ButtonStyle.primary, row=0)
     async def send_btn(self, interaction, button):
-        """Send a message via webhook"""
         webhooks = await self.ctx.guild.webhooks()
         if not webhooks:
             return await interaction.response.send_message("```\nNo webhooks available.\n```", ephemeral=True)
@@ -132,7 +132,6 @@ class WebhookMainView(View):
 
     @discord.ui.button(label="Manage", style=discord.ButtonStyle.secondary, row=0)
     async def manage_btn(self, interaction, button):
-        """Manage webhooks (rename/delete)"""
         webhooks = await self.ctx.guild.webhooks()
         if not webhooks:
             return await interaction.response.send_message("```\nNo webhooks available.\n```", ephemeral=True)
@@ -141,7 +140,6 @@ class WebhookMainView(View):
 
     @discord.ui.button(label="List", style=discord.ButtonStyle.secondary, row=1)
     async def list_btn(self, interaction, button):
-        """List all webhooks"""
         webhooks = await self.ctx.guild.webhooks()
         if not webhooks:
             return await interaction.response.send_message("```\nNo webhooks.\n```", ephemeral=True)
@@ -153,22 +151,20 @@ class WebhookMainView(View):
 
     @discord.ui.button(label="Embed", style=discord.ButtonStyle.success, row=1)
     async def embed_btn(self, interaction, button):
-        """Create and send an embed via webhook"""
         webhooks = await self.ctx.guild.webhooks()
         if not webhooks:
-            return await interaction.response.send_message("```\nNo webhooks available to send embed.\n```", ephemeral=True)
+            return await interaction.response.send_message("```\nNo webhooks available.\n```", ephemeral=True)
         await interaction.response.send_modal(EmbedCreatorModal(self.ctx, webhooks))
 
     @discord.ui.button(label="Close", style=discord.ButtonStyle.danger, row=1)
     async def close_btn(self, interaction, button):
-        """Close the panel"""
         await interaction.message.delete()
         await interaction.response.send_message("Panel closed.", ephemeral=True, delete_after=3)
 
 
 class WebhookCreateModal(Modal, title="Create Webhook"):
     name = TextInput(label="Name", placeholder="My Webhook", required=True, max_length=80)
-    channel = TextInput(label="Channel (ID or #mention)", placeholder="#general or 123456789", required=False)
+    channel = TextInput(label="Channel", placeholder="#general or channel ID", required=False)
     avatar = TextInput(label="Avatar URL", placeholder="https://...", required=False)
 
     def __init__(self, ctx):
@@ -199,7 +195,7 @@ class WebhookCreateModal(Modal, title="Create Webhook"):
                         if resp.status == 200:
                             await wh.edit(avatar=await resp.read())
             
-            await interaction.response.send_message(f"Webhook `{wh.name}` created in {target.mention}", ephemeral=True)
+            await interaction.response.send_message(f"✅ Webhook `{wh.name}` created in {target.mention}", ephemeral=True)
         except Exception as e:
             await interaction.response.send_message(f"```\nError: {e}\n```", ephemeral=True)
 
@@ -285,22 +281,18 @@ class ManageActionView(View):
     
     @discord.ui.button(label="Rename", style=discord.ButtonStyle.primary, row=0)
     async def rename_btn(self, interaction, button):
-        """Rename the webhook"""
         await interaction.response.send_modal(EditNameModal(self.wh))
     
-    @discord.ui.button(label="Change Avatar", style=discord.ButtonStyle.primary, row=0)
+    @discord.ui.button(label="Avatar", style=discord.ButtonStyle.primary, row=0)
     async def avatar_btn(self, interaction, button):
-        """Change webhook avatar"""
         await interaction.response.send_modal(EditAvatarModal(self.wh))
     
-    @discord.ui.button(label="Change Channel", style=discord.ButtonStyle.primary, row=0)
+    @discord.ui.button(label="Channel", style=discord.ButtonStyle.primary, row=0)
     async def channel_btn(self, interaction, button):
-        """Change webhook channel"""
         await interaction.response.send_modal(EditChannelModal(self.ctx, self.wh))
     
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger, row=1)
     async def delete_btn(self, interaction, button):
-        """Delete the webhook"""
         try:
             await self.wh.delete()
             await interaction.response.edit_message(content="✅ Webhook deleted.", view=None)
@@ -309,13 +301,12 @@ class ManageActionView(View):
     
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=1)
     async def back_btn(self, interaction, button):
-        """Go back to webhook selection"""
         webhooks = await self.ctx.guild.webhooks()
         view = WebhookManageView(self.ctx, webhooks)
         await interaction.response.edit_message(content="Select a webhook:", view=view)
 
 
-class EditNameModal(Modal, title="Rename Webhook"):
+class EditNameModal(Modal, title="Rename"):
     name = TextInput(label="New name", placeholder="My Webhook", required=True, max_length=80)
     
     def __init__(self, webhook):
@@ -352,7 +343,7 @@ class EditAvatarModal(Modal, title="Change Avatar"):
 
 
 class EditChannelModal(Modal, title="Change Channel"):
-    channel = TextInput(label="Channel (ID or #mention)", placeholder="#general or 123456789", required=True)
+    channel = TextInput(label="Channel", placeholder="#general or channel ID", required=True)
     
     def __init__(self, ctx, webhook):
         super().__init__()
@@ -381,14 +372,14 @@ class EditChannelModal(Modal, title="Change Channel"):
 # ========== EMBED CREATOR ==========
 
 class EmbedCreatorModal(Modal, title="Create Embed"):
-    title_input = TextInput(label="Title", placeholder="Embed Title", required=False, max_length=256)
+    title = TextInput(label="Title", placeholder="Embed title", required=False, max_length=256)
     description = TextInput(label="Description", style=discord.TextStyle.paragraph, placeholder="Embed description...", required=False, max_length=4000)
     color = TextInput(label="Color (hex)", placeholder="#2d8a4e", required=False, default="#2d8a4e")
     image = TextInput(label="Image URL", placeholder="https://...", required=False)
     thumbnail = TextInput(label="Thumbnail URL", placeholder="https://...", required=False)
-    footer = TextInput(label="Footer text", placeholder="Footer", required=False, max_length=2048)
-    author = TextInput(label="Author name", placeholder="Author", required=False, max_length=256)
-    author_icon = TextInput(label="Author Icon URL", placeholder="https://...", required=False)
+    footer = TextInput(label="Footer", placeholder="Footer text", required=False, max_length=2048)
+    author = TextInput(label="Author", placeholder="Author name", required=False, max_length=256)
+    author_icon = TextInput(label="Author Icon", placeholder="https://...", required=False)
 
     def __init__(self, ctx, webhooks):
         super().__init__()
@@ -398,7 +389,7 @@ class EmbedCreatorModal(Modal, title="Create Embed"):
     async def on_submit(self, interaction):
         try:
             embed = discord.Embed(
-                title=self.title_input.value or None,
+                title=self.title.value or None,
                 description=self.description.value or None,
                 color=int(self.color.value.lstrip('#'), 16) if self.color.value else 0x2d8a4e,
                 timestamp=datetime.utcnow()

@@ -12,44 +12,35 @@ import subprocess
 
 # ========== FFMPEG AUTO-DETECTION ==========
 def find_ffmpeg():
-    """Find FFmpeg binary in common locations"""
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    
-    # Look for extracted FFmpeg folder in project root
     for item in os.listdir(base_dir):
         if item.startswith("ffmpeg-") and item.endswith("-amd64-static"):
             ffmpeg_path = os.path.join(base_dir, item, "ffmpeg")
             if os.path.exists(ffmpeg_path):
                 return ffmpeg_path
-    
-    # Check system PATH
     try:
         result = subprocess.run(['which', 'ffmpeg'], capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     except:
         pass
-    
     return "ffmpeg"
 
 FFMPEG_PATH = find_ffmpeg()
 print(f"🎵 Using FFmpeg: {FFMPEG_PATH}")
 
-# Test FFmpeg
 try:
     result = subprocess.run([FFMPEG_PATH, '-version'], capture_output=True, text=True)
     print(f"✅ FFmpeg version: {result.stdout[:50]}...")
 except Exception as e:
     print(f"❌ FFmpeg error: {e}")
 
-# FFmpeg options
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
     'options': '-vn',
     'executable': FFMPEG_PATH
 }
 
-# YouTube DL options
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
@@ -62,7 +53,38 @@ YDL_OPTIONS = {
     'geo_bypass': True,
 }
 
-# ========== MUSIC CONTROLS VIEW (Now Playing Buttons) ==========
+# Platform URLs for suggestions
+PLATFORM_URLS = {
+    "youtube": "https://youtube.com/results?search_query=",
+    "soundcloud": "https://soundcloud.com/search?q=",
+    "spotify": "https://open.spotify.com/search/",
+    "audiomack": "https://audiomack.com/search?q="
+}
+
+
+class NotFoundView(View):
+    """View shown when no results found - suggests searching on other platforms"""
+    def __init__(self, query):
+        super().__init__(timeout=60)
+        self.query = query.replace(" ", "+")
+
+    @discord.ui.button(label="YouTube", style=discord.ButtonStyle.danger, emoji="📺", url=f"{PLATFORM_URLS['youtube']}{self.query}")
+    async def youtube_btn(self, interaction, button):
+        pass
+
+    @discord.ui.button(label="SoundCloud", style=discord.ButtonStyle.primary, emoji="🎵", url=f"{PLATFORM_URLS['soundcloud']}{self.query}")
+    async def soundcloud_btn(self, interaction, button):
+        pass
+
+    @discord.ui.button(label="Spotify", style=discord.ButtonStyle.success, emoji="🟢", url=f"{PLATFORM_URLS['spotify']}{self.query}")
+    async def spotify_btn(self, interaction, button):
+        pass
+
+    @discord.ui.button(label="Audiomack", style=discord.ButtonStyle.blurple, emoji="🎧", url=f"{PLATFORM_URLS['audiomack']}{self.query}")
+    async def audiomack_btn(self, interaction, button):
+        pass
+
+
 class MusicControls(View):
     def __init__(self, ctx, bot, player):
         super().__init__(timeout=60)
@@ -131,7 +153,6 @@ class MusicControls(View):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-# ========== MUSIC PLAYER CLASS ==========
 class MusicPlayer:
     def __init__(self, ctx, voice_client):
         self.ctx = ctx
@@ -190,7 +211,6 @@ class MusicPlayer:
             await self.play_next()
 
 
-# ========== MAIN MUSIC COG ==========
 class Music(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -200,26 +220,21 @@ class Music(commands.Cog):
         """Extract audio URL from query (supports YouTube, SoundCloud, URLs, search)"""
         with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
             try:
-                # Check if it's a URL
                 if re.match(r'^https?://', query):
                     info = ydl.extract_info(query, download=False)
                 else:
-                    # Search on YouTube
                     info = ydl.extract_info(f"ytsearch:{query}", download=False)
                     if 'entries' in info and info['entries']:
                         info = info['entries'][0]
                     else:
                         return None, None
                 
-                # Handle playlists
                 if 'entries' in info and len(info['entries']) > 1:
-                    # Return first entry from playlist
                     info = info['entries'][0]
                 
                 title = info.get('title', 'Unknown')
                 url = info.get('url', info.get('webpage_url'))
                 
-                # Fix for some YouTube formats
                 if 'url' not in info and 'formats' in info:
                     for f in info['formats']:
                         if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
@@ -235,11 +250,20 @@ class Music(commands.Cog):
 
     # ========== MUSIC COMMANDS ==========
     
-    @commands.hybrid_command(name="play", aliases=["p"])
-    async def play(self, ctx, *, query: str):
-        """Play a song from YouTube - ,,play song name or URL"""
+    @commands.group(name="music", aliases=["m"], invoke_without_command=True)
+    async def music(self, ctx):
+        """Music commands - ,,music play, ,,music stop, etc."""
+        embed = discord.Embed(
+            title="🍃 Music Commands",
+            description="```\n,,music play <song/url>    - Play a song\n,,music stop               - Stop and leave\n,,music pause              - Pause playback\n,,music resume             - Resume playback\n,,music skip               - Skip current song\n,,music queue              - Show queue\n,,music np                 - Now playing\n,,music volume <0-100>     - Set volume\n,,music loop               - Toggle loop\n,,music join               - Bot joins your VC\n```",
+            color=0x2d8a4e
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @music.command(name="play", aliases=["p"])
+    async def music_play(self, ctx, *, query: str):
+        """Play a song - ,,music play Never Gonna Give You Up"""
         
-        # Check voice channel
         if not ctx.author.voice:
             embed = discord.Embed(
                 description="❌ You need to be in a voice channel to play music.",
@@ -250,7 +274,6 @@ class Music(commands.Cog):
         voice_channel = ctx.author.voice.channel
         voice_client = ctx.voice_client
         
-        # Join if not connected
         if not voice_client:
             voice_client = await voice_channel.connect()
             embed = discord.Embed(
@@ -259,7 +282,6 @@ class Music(commands.Cog):
             )
             await ctx.send(embed=embed, ephemeral=True)
         
-        # Check same channel
         if ctx.author.voice.channel != voice_client.channel:
             embed = discord.Embed(
                 description="❌ You are not in the same voice channel as the bot.",
@@ -269,28 +291,26 @@ class Music(commands.Cog):
         
         await ctx.defer()
         
-        # Send searching message
         searching = await ctx.send("🔍 Searching for audio...")
         
-        # Get audio
         title, url = await self.get_audio(query)
+        
         if not title:
             embed = discord.Embed(
-                description=f"❌ No results found for: {query}",
+                title="❌ No Results Found",
+                description=f"No results found for **{query}**\n\nTry searching on these platforms:",
                 color=Colors.ERROR
             )
-            return await searching.edit(content=None, embed=embed)
+            await searching.edit(content=None, embed=embed, view=NotFoundView(query))
+            return
         
-        # Get or create player
         player = self.players.get(ctx.guild.id)
         if not player:
             player = MusicPlayer(ctx, voice_client)
             self.players[ctx.guild.id] = player
         
-        # Add to queue
         player.queue.append((title, url, ctx.author.display_name))
         
-        # Start playing if nothing is playing
         if not voice_client.is_playing() and not player.is_playing:
             await player.play_next()
             embed = discord.Embed(
@@ -307,9 +327,9 @@ class Music(commands.Cog):
             )
             await searching.edit(content=None, embed=embed)
 
-    @commands.hybrid_command(name="stop", aliases=["dc"])
-    async def stop(self, ctx):
-        """Stop music and clear queue"""
+    @music.command(name="stop", aliases=["dc", "disconnect"])
+    async def music_stop(self, ctx):
+        """Stop music and leave voice channel"""
         if not ctx.voice_client:
             embed = discord.Embed(
                 description="❌ I'm not in a voice channel.",
@@ -329,8 +349,8 @@ class Music(commands.Cog):
         )
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="pause")
-    async def pause(self, ctx):
+    @music.command(name="pause")
+    async def music_pause(self, ctx):
         """Pause the current song"""
         if not ctx.voice_client:
             embed = discord.Embed(
@@ -353,8 +373,8 @@ class Music(commands.Cog):
             )
             await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.hybrid_command(name="resume")
-    async def resume(self, ctx):
+    @music.command(name="resume")
+    async def music_resume(self, ctx):
         """Resume the paused song"""
         if not ctx.voice_client:
             embed = discord.Embed(
@@ -377,8 +397,8 @@ class Music(commands.Cog):
             )
             await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.hybrid_command(name="skip", aliases=["next"])
-    async def skip(self, ctx):
+    @music.command(name="skip", aliases=["next"])
+    async def music_skip(self, ctx):
         """Skip the current song"""
         if not ctx.voice_client or not ctx.voice_client.is_playing():
             embed = discord.Embed(
@@ -394,8 +414,8 @@ class Music(commands.Cog):
         )
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="queue", aliases=["q"])
-    async def queue(self, ctx):
+    @music.command(name="queue", aliases=["q"])
+    async def music_queue(self, ctx):
         """Show the music queue"""
         player = self.players.get(ctx.guild.id)
         if not player or not player.queue:
@@ -419,8 +439,8 @@ class Music(commands.Cog):
         )
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="nowplaying", aliases=["np"])
-    async def nowplaying(self, ctx):
+    @music.command(name="np", aliases=["nowplaying"])
+    async def music_np(self, ctx):
         """Show the current playing song"""
         player = self.players.get(ctx.guild.id)
         if not player or not player.current:
@@ -444,9 +464,9 @@ class Music(commands.Cog):
         view = MusicControls(ctx, self.bot, player)
         await ctx.send(embed=embed, view=view)
 
-    @commands.hybrid_command(name="volume", aliases=["vol"])
-    async def volume(self, ctx, level: int = None):
-        """Set volume (0-100) - ,,volume 50"""
+    @music.command(name="volume", aliases=["vol"])
+    async def music_volume(self, ctx, level: int = None):
+        """Set volume (0-100) - ,,music volume 50"""
         if not ctx.voice_client or not ctx.voice_client.source:
             embed = discord.Embed(
                 description="❌ Nothing is playing.",
@@ -476,8 +496,8 @@ class Music(commands.Cog):
         )
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="loop", aliases=["repeat"])
-    async def loop(self, ctx):
+    @music.command(name="loop", aliases=["repeat"])
+    async def music_loop(self, ctx):
         """Toggle looping the current song"""
         player = self.players.get(ctx.guild.id)
         if not player or not player.current:
@@ -501,8 +521,8 @@ class Music(commands.Cog):
             )
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="join")
-    async def join(self, ctx):
+    @music.command(name="join")
+    async def music_join(self, ctx):
         """Make the bot join your voice channel"""
         if not ctx.author.voice:
             embed = discord.Embed(
@@ -519,27 +539,6 @@ class Music(commands.Cog):
         embed = discord.Embed(
             description=f"✅ Joined {ctx.author.voice.channel.mention}",
             color=Colors.SUCCESS
-        )
-        await ctx.send(embed=embed)
-
-    @commands.hybrid_command(name="leave")
-    async def leave(self, ctx):
-        """Make the bot leave the voice channel"""
-        if not ctx.voice_client:
-            embed = discord.Embed(
-                description="❌ I'm not in a voice channel.",
-                color=Colors.ERROR
-            )
-            return await ctx.send(embed=embed, ephemeral=True)
-        
-        if ctx.guild.id in self.players:
-            self.players[ctx.guild.id].queue.clear()
-            del self.players[ctx.guild.id]
-        
-        await ctx.voice_client.disconnect()
-        embed = discord.Embed(
-            description="👋 Left voice channel.",
-            color=Colors.INFO
         )
         await ctx.send(embed=embed)
 

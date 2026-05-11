@@ -9,9 +9,9 @@ class Activity(commands.Cog):
         self.bot = bot
         self.progress_cache = {}
 
-    @commands.hybrid_group(name="act", aliases=["activityrole", "activerole"])
+    @commands.hybrid_group(name="activerole", aliases=["act", "ar"])
     @commands.has_permissions(manage_roles=True)
-    async def ar(self, ctx):
+    async def activerole(self, ctx):
         """Auto-roles based on activity milestones."""
         if ctx.invoked_subcommand is None:
             embed = discord.Embed(
@@ -21,7 +21,7 @@ class Activity(commands.Cog):
             )
             embed.add_field(
                 name="Commands",
-                value="```\n,,ar add @role <type> <value>\n,,ar remove @role\n,,ar list\n,,ar check @member\n,,ar reset @member\n,,ar info\n```",
+                value="```\n,,activerole add @role <type> <value>\n,,activerole remove @role\n,,activerole list\n,,activerole check @member\n,,activerole reset @member\n,,activerole info\n```",
                 inline=False
             )
             embed.add_field(
@@ -32,9 +32,9 @@ class Activity(commands.Cog):
             embed.set_footer(text="Activity roles are checked automatically on milestone reach")
             await ctx.send(embed=embed, ephemeral=True)
 
-    @ar.command(name="add")
-    async def ar_add(self, ctx, role: discord.Role, condition: str, value: int):
-        """Add an activity role - ,,ar add @role msg 100"""
+    @activerole.command(name="add")
+    async def activerole_add(self, ctx, role: discord.Role, condition: str, value: int):
+        """Add an activity role - ,,activerole add @role msg 100"""
         c = condition.lower()
         if c not in ("msg", "voice", "level"):
             return await ctx.send("❌ Type must be: `msg`, `voice`, or `level`.", ephemeral=True)
@@ -72,9 +72,9 @@ class Activity(commands.Cog):
         await db.close()
         await ctx.send(msg, ephemeral=True)
 
-    @ar.command(name="remove")
-    async def ar_remove(self, ctx, role: discord.Role):
-        """Remove an activity role - ,,ar remove @role"""
+    @activerole.command(name="remove")
+    async def activerole_remove(self, ctx, role: discord.Role):
+        """Remove an activity role - ,,activerole remove @role"""
         db = Database()
         await db.execute(
             "DELETE FROM activity_roles WHERE guild_id=? AND role_id=?",
@@ -83,9 +83,9 @@ class Activity(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Removed activity condition from {role.mention}", ephemeral=True)
 
-    @ar.command(name="list")
-    async def ar_list(self, ctx):
-        """List all activity roles - ,,ar list"""
+    @activerole.command(name="list")
+    async def activerole_list(self, ctx):
+        """List all activity roles - ,,activerole list"""
         db = Database()
         rows = await db.fetchall(
             "SELECT role_id, condition_type, condition_value FROM activity_roles WHERE guild_id=? ORDER BY condition_value",
@@ -94,7 +94,7 @@ class Activity(commands.Cog):
         await db.close()
         
         if not rows:
-            return await ctx.send("```\nNo activity roles configured.\nUse ,,ar add @role msg 100\n```", ephemeral=True)
+            return await ctx.send("```\nNo activity roles configured.\nUse ,,activerole add @role msg 100\n```", ephemeral=True)
         
         embed = discord.Embed(
             title="🍃 Activity Roles",
@@ -128,9 +128,9 @@ class Activity(commands.Cog):
         
         await ctx.send(embed=embed, ephemeral=True)
 
-    @ar.command(name="check")
-    async def ar_check(self, ctx, member: discord.Member):
-        """Check a member's progress - ,,ar check @user"""
+    @activerole.command(name="check")
+    async def activerole_check(self, ctx, member: discord.Member):
+        """Check a member's progress - ,,activerole check @user"""
         db = Database()
         
         # Get member stats
@@ -154,7 +154,7 @@ class Activity(commands.Cog):
         
         embed = discord.Embed(
             title=f"🍃 {member.display_name}",
-            description=f"```\nMessages: {stats['messages']:,}\nVoice Time: {stats['voice_time']//3600} hours {stats['voice_time']%3600//60} minutes\nLevel: {stats['level']}\n```",
+            description=f"```\nMessages: {stats['messages']:,}\nVoice Time: {stats['voice_time']//3600}h {stats['voice_time']%3600//60}m\nLevel: {stats['level']}\n```",
             color=member.color if member.color.value != 0 else 0x2d8a4e
         )
         embed.set_thumbnail(url=member.display_avatar.url)
@@ -199,9 +199,9 @@ class Activity(commands.Cog):
         
         await ctx.send(embed=embed, ephemeral=True)
 
-    @ar.command(name="reset")
+    @activerole.command(name="reset")
     @commands.has_permissions(administrator=True)
-    async def ar_reset(self, ctx, member: discord.Member):
+    async def activerole_reset(self, ctx, member: discord.Member):
         """Reset a member's activity progress (admin only)"""
         db = Database()
         
@@ -221,7 +221,7 @@ class Activity(commands.Cog):
                 except:
                     pass
         
-        # Reset stats (optional - comment out if you don't want to reset stats)
+        # Reset stats
         await db.execute(
             "UPDATE user_stats SET messages=0, voice_time=0, xp=0, level=1 WHERE user_id=? AND guild_id=?",
             (member.id, ctx.guild.id)
@@ -230,8 +230,8 @@ class Activity(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Reset {member.mention}'s activity progress. Removed {removed} roles.", ephemeral=True)
 
-    @ar.command(name="info")
-    async def ar_info(self, ctx):
+    @activerole.command(name="info")
+    async def activerole_info(self, ctx):
         """Show activity role system info"""
         db = Database()
         
@@ -287,7 +287,6 @@ class Activity(commands.Cog):
         
         await db.close()
         
-        # If we assigned roles, log it (optional)
         if assigned:
             print(f"✅ Assigned roles to {member.name}: {', '.join(assigned)}")
 

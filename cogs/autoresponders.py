@@ -124,14 +124,14 @@ class AutoResponders(commands.Cog):
         return False
 
     # ========== AUTO RESPONDER COMMANDS ==========
-    @commands.hybrid_group(name="ar", aliases=["autoresponder", "ars"])
+    @commands.hybrid_group(name="autoresponder", aliases=["ar", "ars"])
     @commands.has_permissions(manage_messages=True)
     async def autoresponder(self, ctx):
         """Auto responder commands"""
         if ctx.invoked_subcommand is None:
             embed = discord.Embed(
                 title="🍃 Auto Responder",
-                description="```\n,,ar add <trigger> <response>\n,,ar remove <id>\n,,ar list\n,,ar edit <id> <new>\n,,ar toggle <id>\n,,ar channel <id> #channel\n,,ar type <id> exact|contains|startswith|endswith|regex\n,,ar cooldown <id> <seconds>\n,,ar embed <id>\n```",
+                description="```\n,,autoresponder add <trigger> <response>\n,,autoresponder remove <id>\n,,autoresponder list\n,,autoresponder edit <id> <new>\n,,autoresponder toggle <id>\n,,autoresponder channel <id> #channel\n,,autoresponder type <id> exact|contains|startswith|endswith|regex\n,,autoresponder cooldown <id> <seconds>\n,,autoresponder embed <id>\n```",
                 color=0x2d8a4e
             )
             await ctx.send(embed=embed, ephemeral=True)
@@ -171,7 +171,7 @@ class AutoResponders(commands.Cog):
         await db.close()
         
         if not rows:
-            return await ctx.send("```\nNo auto responders configured.\nUse ,,ar add <trigger> <response>\n```", ephemeral=True)
+            return await ctx.send("```\nNo auto responders configured.\nUse ,,autoresponder add <trigger> <response>\n```", ephemeral=True)
         
         embed = discord.Embed(
             title="🍃 Auto Responders",
@@ -293,14 +293,14 @@ class AutoResponders(commands.Cog):
         await ctx.send(f"Responder `{rid}` embed mode: {'ON' if new else 'OFF'}", ephemeral=True)
 
     # ========== AUTO REACT COMMANDS ==========
-    @commands.hybrid_group(name="areact", aliases=["autoReact"])
+    @commands.hybrid_group(name="autoreact", aliases=["areact"])
     @commands.has_permissions(manage_messages=True)
     async def autoreact(self, ctx):
         """Auto react commands"""
         if ctx.invoked_subcommand is None:
             embed = discord.Embed(
                 title="🍃 Auto React",
-                description="```\n,,areact add <emoji> <trigger>\n,,areact remove <id>\n,,areact list\n,,areact channel <id> #channel\n,,areact type <id> exact|contains|startswith|endswith|regex\n,,areact toggle <id>\n```",
+                description="```\n,,autoreact add <emoji> <trigger>\n,,autoreact remove <id>\n,,autoreact list\n,,autoreact channel <id> #channel\n,,autoreact type <id> exact|contains|startswith|endswith|regex\n,,autoreact toggle <id>\n```",
                 color=0x2d8a4e
             )
             await ctx.send(embed=embed, ephemeral=True)
@@ -340,7 +340,7 @@ class AutoResponders(commands.Cog):
         await db.close()
         
         if not rows:
-            return await ctx.send("```\nNo auto reacts configured.\nUse ,,areact add :emoji: trigger\n```", ephemeral=True)
+            return await ctx.send("```\nNo auto reacts configured.\nUse ,,autoreact add :emoji: trigger\n```", ephemeral=True)
         
         embed = discord.Embed(
             title="🍃 Auto Reacts",

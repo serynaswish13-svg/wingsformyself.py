@@ -71,15 +71,45 @@ class Booster(commands.Cog):
             
             await db.close()
 
-    # ========== BOOSTER COMMANDS (PREFIX ONLY - NO SLASH) ==========
-    @commands.group(name="br", aliases=["booster"], invoke_without_command=True)
+    # ========== BOOSTER COMMANDS ==========
+    @commands.group(name="booster", aliases=["br"], invoke_without_command=True)
     @commands.has_permissions(administrator=True)
     async def booster(self, ctx):
-        """Booster system commands"""
+        """Booster system commands - ,,booster setup to get started"""
         embed = discord.Embed(
             title="🍃 Booster System",
-            description="```\n,,br enable|disable\n,,br channel #channel\n,,br message <text>\n,,br role @role\n,,br baserole @role\n,,br color <hex>\n,,br gradient\n,,br solid\n,,br test\n,,br create <name> <color>\n,,br list\n,,br delete <id>\n```",
+            description="```\n,,booster setup           - Quick setup wizard\n,,booster enable|disable   - Turn system on/off\n,,booster channel #channel - Set announcement channel\n,,booster message <text>   - Set custom message\n,,booster role @role       - Set auto-role for boosters\n,,booster test             - Test announcement\n\n,,booster create <name>    - Create custom booster role\n,,booster list             - List booster roles\n,,booster delete <id>      - Delete your booster role\n```",
             color=0x2d8a4e
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @booster.command(name="setup")
+    async def br_setup(self, ctx, channel: discord.TextChannel = None, role: discord.Role = None):
+        """Quick setup wizard for booster system"""
+        db = Database()
+        
+        # Set channel
+        if channel:
+            await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, announce_channel) VALUES (?, ?)", (ctx.guild.id, channel.id))
+            await ctx.send(f"✅ Announcement channel set to {channel.mention}", ephemeral=True)
+        else:
+            await ctx.send("❌ Please specify a channel: `,,booster setup #channel`", ephemeral=True)
+            return
+        
+        # Set role
+        if role:
+            await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, booster_role_id) VALUES (?, ?)", (ctx.guild.id, role.id))
+            await ctx.send(f"✅ Booster role set to {role.mention}", ephemeral=True)
+        
+        # Enable system
+        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, enabled) VALUES (?, 1)", (ctx.guild.id,))
+        
+        await db.close()
+        
+        embed = discord.Embed(
+            title="🍃 Booster System Setup Complete",
+            description=f"Announcement Channel: {channel.mention}\n" + (f"Booster Role: {role.mention}" if role else "Booster Role: Not set"),
+            color=Colors.SUCCESS
         )
         await ctx.send(embed=embed, ephemeral=True)
 
@@ -118,6 +148,9 @@ class Booster(commands.Cog):
     @booster.command(name="role")
     async def br_role(self, ctx, role: discord.Role):
         """Set auto-role for boosters"""
+        if role.position >= ctx.guild.me.top_role.position:
+            return await ctx.send(f"My role is not high enough to assign {role.name}.", ephemeral=True)
+        
         db = Database()
         await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, booster_role_id) VALUES (?, ?)", (ctx.guild.id, role.id))
         await db.close()
@@ -157,7 +190,7 @@ class Booster(commands.Cog):
         db = Database()
         await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, color_mode) VALUES (?, 'solid')", (ctx.guild.id,))
         await db.close()
-        await ctx.send("Solid mode enabled. Use `,,br color #hex` to set color.", ephemeral=True)
+        await ctx.send("Solid mode enabled. Use `,,booster color #hex` to set color.", ephemeral=True)
 
     @booster.command(name="test")
     async def br_test(self, ctx):
@@ -205,13 +238,37 @@ class Booster(commands.Cog):
         await channel.send(embed=embed)
         await ctx.send("Test announcement sent!", ephemeral=True)
 
+    @booster.command(name="status")
+    async def br_status(self, ctx):
+        """Show booster system status"""
+        db = Database()
+        config = await db.fetch("SELECT * FROM booster_config WHERE guild_id=?", (ctx.guild.id,))
+        await db.close()
+        
+        if not config:
+            return await ctx.send("Booster system not configured. Use `,,booster setup`", ephemeral=True)
+        
+        channel = ctx.guild.get_channel(config.get('announce_channel')) if config.get('announce_channel') else None
+        role = ctx.guild.get_role(config.get('booster_role_id')) if config.get('booster_role_id') else None
+        base_role = ctx.guild.get_role(config.get('base_role_id')) if config.get('base_role_id') else None
+        
+        embed = discord.Embed(title="🍃 Booster System Status", color=0x2d8a4e)
+        embed.add_field(name="Enabled", value="✅ Yes" if config.get('enabled') else "❌ No", inline=True)
+        embed.add_field(name="Announcement Channel", value=channel.mention if channel else "Not set", inline=True)
+        embed.add_field(name="Booster Role", value=role.mention if role else "Not set", inline=True)
+        embed.add_field(name="Base Role", value=base_role.mention if base_role else "Not set", inline=True)
+        embed.add_field(name="Color Mode", value=config.get('color_mode', 'solid').title(), inline=True)
+        embed.add_field(name="Custom Color", value=config.get('color', 'Not set'), inline=True)
+        
+        await ctx.send(embed=embed, ephemeral=True)
+
     # ========== BOOSTER ROLE CREATION (Only for boosters) ==========
-    @commands.command(name="brcreate", aliases=["brc"])
+    @commands.command(name="boosterc", aliases=["brc", "boostcreate"])
     async def br_create(self, ctx, name: str, color: str = None):
         """Create a custom booster role (Only boosters can use)"""
         # Check if user is booster
         if not ctx.author.premium_since:
-            return await ctx.send("Only server boosters can create roles.", ephemeral=True)
+            return await ctx.send("❌ Only server boosters can create roles.", ephemeral=True)
         
         db = Database()
         config = await db.fetch("SELECT base_role_id FROM booster_config WHERE guild_id=?", (ctx.guild.id,))
@@ -245,13 +302,13 @@ class Booster(commands.Cog):
             """, (ctx.guild.id, role.id, ctx.author.id, name, datetime.utcnow().isoformat()))
             
             await db.close()
-            await ctx.send(f"Role `{name}` created! Use `,,br delete {role.id}` to delete.", ephemeral=True)
+            await ctx.send(f"✅ Role `{name}` created! Use `,,booster delete {role.id}` to delete.", ephemeral=True)
             
         except Exception as e:
             await db.close()
             await ctx.send(f"Error: {e}", ephemeral=True)
 
-    @commands.command(name="brlist", aliases=["brl"])
+    @commands.command(name="boosterlist", aliases=["brl", "boostlist"])
     async def br_list(self, ctx):
         """List all booster-created roles"""
         db = Database()
@@ -273,7 +330,7 @@ class Booster(commands.Cog):
                 )
         await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.command(name="brdelete", aliases=["brd"])
+    @commands.command(name="boosterd", aliases=["brd", "boostdelete"])
     async def br_delete(self, ctx, role_id: int):
         """Delete your booster role"""
         role = ctx.guild.get_role(role_id)
@@ -291,7 +348,7 @@ class Booster(commands.Cog):
         await db.execute("DELETE FROM booster_roles WHERE role_id=?", (role_id,))
         await db.close()
         
-        await ctx.send(f"Role `{role.name}` deleted.", ephemeral=True)
+        await ctx.send(f"✅ Role `{role.name}` deleted.", ephemeral=True)
 
 
 async def setup(bot):
