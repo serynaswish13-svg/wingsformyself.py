@@ -245,7 +245,7 @@ class Reactions(commands.Cog):
         
         await ctx.send(f"🍃 Reaction role set: {emoji} → {role.mention}", ephemeral=True)
 
-    @commands.hybrid_command(name="rrlist", aliases=["reactionroles", "rrlist"])
+    @commands.hybrid_command(name="reactionrolelist", aliases=["reactionroles", "rrlist"])
     @commands.has_permissions(manage_roles=True)
     async def rr_list(self, ctx):
         """List all reaction roles in this server"""

@@ -65,7 +65,10 @@ class WingsForMyself(commands.Bot):
             "cogs.activity",
             "cogs.reactions",
             "cogs.vanity",
-            "cogs.audiomack",
+            "cogs.music",  # Changed from audiomack to music
+            "cogs.welcome",  # Added welcome cog
+            "cogs.booster",  # Added booster cog
+            "cogs.auto",  # Added auto cog (giveaways + scheduled messages)
         ]
         for cog in cogs:
             try:
