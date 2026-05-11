@@ -275,7 +275,7 @@ class Music(commands.Cog):
         
         await ctx.send(f"🔊 Joined {ctx.author.voice.channel.mention}", ephemeral=True)
 
-    @commands.hybrid_command(name="leave", aliases=["dc"])
+    @commands.hybrid_command(name="bye", aliases=["dc"])
     async def leave(self, ctx):
         """Bot leaves voice channel"""
         if not ctx.voice_client:
