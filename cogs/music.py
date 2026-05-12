@@ -9,36 +9,74 @@ import re
 import yt_dlp as youtube_dl
 import os
 import subprocess
+import sys
 
-# ========== FFMPEG AUTO-DETECTION ==========
+# ========== FFMPEG AUTO-DETECTION FOR RENDER ==========
 def find_ffmpeg():
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for item in os.listdir(base_dir):
-        if item.startswith("ffmpeg-") and item.endswith("-amd64-static"):
-            ffmpeg_path = os.path.join(base_dir, item, "ffmpeg")
-            if os.path.exists(ffmpeg_path):
-                return ffmpeg_path
+    """Find FFmpeg executable - works on Windows, Linux, and Render"""
+    
+    # Check common Linux paths (where Render installs FFmpeg)
+    linux_paths = [
+        '/usr/bin/ffmpeg',
+        '/usr/local/bin/ffmpeg',
+        '/bin/ffmpeg'
+    ]
+    
+    for path in linux_paths:
+        if os.path.exists(path):
+            return path
+    
+    # Check if ffmpeg is in PATH (Linux/Mac)
     try:
         result = subprocess.run(['which', 'ffmpeg'], capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     except:
         pass
-    return "ffmpeg"
+    
+    # Check Windows paths (for local development)
+    try:
+        result = subprocess.run(['where', 'ffmpeg'], capture_output=True, text=True, shell=True)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip().split('\n')[0]
+    except:
+        pass
+    
+    # Check common Windows locations
+    windows_paths = [
+        r'C:\ffmpeg\bin\ffmpeg.exe',
+        r'C:\Program Files\ffmpeg\bin\ffmpeg.exe'
+    ]
+    
+    for path in windows_paths:
+        if os.path.exists(path):
+            return path
+    
+    # Last resort - let discord.py find it in PATH
+    return 'ffmpeg'
 
+# Try to find FFmpeg
 FFMPEG_PATH = find_ffmpeg()
-print(f"🎵 Using FFmpeg: {FFMPEG_PATH}")
+print(f"🎵 FFmpeg path: {FFMPEG_PATH}")
 
+# Test FFmpeg
 try:
-    result = subprocess.run([FFMPEG_PATH, '-version'], capture_output=True, text=True)
-    print(f"✅ FFmpeg version: {result.stdout[:50]}...")
+    result = subprocess.run([FFMPEG_PATH, '-version'], capture_output=True, text=True, timeout=5)
+    if result.returncode == 0:
+        version_line = result.stdout.split('\n')[0][:60]
+        print(f"✅ FFmpeg: {version_line}")
+    else:
+        print(f"⚠️ FFmpeg test returned code {result.returncode}")
+except FileNotFoundError:
+    print(f"❌ FFmpeg not found at: {FFMPEG_PATH}")
+    print(f"   On Render, make sure render-build.sh is installing FFmpeg")
 except Exception as e:
-    print(f"❌ FFmpeg error: {e}")
+    print(f"⚠️ FFmpeg check error: {e}")
 
+# FFmpeg options - NO 'executable' parameter, let discord.py handle it
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-    'options': '-vn',
-    'executable': FFMPEG_PATH
+    'options': '-vn'
 }
 
 YDL_OPTIONS = {
@@ -185,11 +223,11 @@ class MusicPlayer:
             asyncio.run_coroutine_threadsafe(self.play_next(), self.ctx.bot.loop)
 
         try:
+            # Don't pass executable parameter - let discord.py find it
             source = await discord.FFmpegOpusAudio.from_probe(
                 url, 
                 before_options=FFMPEG_OPTIONS['before_options'],
-                options=FFMPEG_OPTIONS['options'],
-                executable=FFMPEG_PATH
+                options=FFMPEG_OPTIONS['options']
             )
             self.voice_client.play(source, after=after_playing)
             
@@ -200,7 +238,8 @@ class MusicPlayer:
                 timestamp=datetime.utcnow()
             )
             embed.set_footer(text=f"Requested by {requester}")
-            embed.set_thumbnail(url=self.ctx.guild.icon.url if self.ctx.guild.icon else None)
+            if self.ctx.guild.icon:
+                embed.set_thumbnail(url=self.ctx.guild.icon.url)
             
             view = MusicControls(self.ctx, self.ctx.bot, self)
             await self.ctx.send(embed=embed, view=view)
@@ -459,7 +498,8 @@ class Music(commands.Cog):
             timestamp=datetime.utcnow()
         )
         embed.set_footer(text=f"Requested by {requester}")
-        embed.set_thumbnail(url=ctx.guild.icon.url if ctx.guild.icon else None)
+        if ctx.guild.icon:
+            embed.set_thumbnail(url=ctx.guild.icon.url)
         
         view = MusicControls(ctx, self.bot, player)
         await ctx.send(embed=embed, view=view)
