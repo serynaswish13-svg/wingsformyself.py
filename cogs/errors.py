@@ -19,133 +19,133 @@ class ErrorHandler(commands.Cog):
         # Get prefix
         prefix = ",,"
         if ctx.guild:
-            db = Database()
-            config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-            prefix = config['prefix'] if config else ",,"
-            await db.close()
+            try:
+                db = Database()
+                config = await db.fetch("SELECT prefix FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+                prefix = config['prefix'] if config else ",,"
+                await db.close()
+            except:
+                prefix = ",,"
         
         # ========== USER-FRIENDLY ERRORS ==========
         
         # Missing permissions
         if isinstance(error, commands.MissingPermissions):
             perms = ", ".join(error.missing_permissions)
-            await ctx.send(f"```\nMissing permissions: {perms}\n```", ephemeral=True, delete_after=8)
+            await ctx.send(f"```\nMissing permissions: {perms}\n```", delete_after=8)
             return
         
         # Bot missing permissions
         if isinstance(error, commands.BotMissingPermissions):
             perms = ", ".join(error.missing_permissions)
-            await ctx.send(f"```\nBot missing permissions: {perms}\n```", ephemeral=True, delete_after=8)
+            await ctx.send(f"```\nBot missing permissions: {perms}\n```", delete_after=8)
             return
         
         # Command on cooldown
         if isinstance(error, commands.CommandOnCooldown):
-            await ctx.send(f"```\nCooldown: {error.retry_after:.1f} seconds\n```", ephemeral=True, delete_after=5)
+            await ctx.send(f"```\nCooldown: {error.retry_after:.1f} seconds\n```", delete_after=5)
             return
         
         # Missing required argument
         if isinstance(error, commands.MissingRequiredArgument):
             signature = ctx.command.signature if ctx.command else ""
-            await ctx.send(f"```\nMissing: {error.param.name}\nUsage: {prefix}{ctx.command.qualified_name} {signature}\n```", ephemeral=True, delete_after=10)
+            await ctx.send(f"```\nMissing: {error.param.name}\nUsage: {prefix}{ctx.command.qualified_name} {signature}\n```", delete_after=10)
             return
         
         # Bad argument (invalid user, role, etc.)
         if isinstance(error, commands.BadArgument):
-            await ctx.send(f"```\nInvalid argument.\nUsage: {prefix}{ctx.command.qualified_name} {ctx.command.signature if ctx.command else ''}\n```", ephemeral=True, delete_after=8)
+            await ctx.send(f"```\nInvalid argument.\nUsage: {prefix}{ctx.command.qualified_name} {ctx.command.signature if ctx.command else ''}\n```", delete_after=8)
             return
         
         # Bad union argument
         if isinstance(error, commands.BadUnionArgument):
-            await ctx.send(f"```\nInvalid argument type. Check the command usage.\n```", ephemeral=True, delete_after=8)
+            await ctx.send(f"```\nInvalid argument type. Check the command usage.\n```", delete_after=8)
             return
         
         # Check failure (permissions, etc.)
         if isinstance(error, commands.CheckFailure):
-            await ctx.send("```\nYou don't have permission to use this command.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nYou don't have permission to use this command.\n```", delete_after=5)
             return
         
         # Not owner
         if isinstance(error, commands.NotOwner):
-            await ctx.send("```\nOnly the bot owner can use this command.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nOnly the bot owner can use this command.\n```", delete_after=5)
             return
         
         # Command disabled
         if isinstance(error, commands.DisabledCommand):
-            await ctx.send("```\nThis command is disabled.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nThis command is disabled.\n```", delete_after=5)
             return
         
         # Private message only
         if isinstance(error, commands.PrivateMessageOnly):
-            await ctx.send("```\nThis command can only be used in DMs.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nThis command can only be used in DMs.\n```", delete_after=5)
             return
         
         # No private message
         if isinstance(error, commands.NoPrivateMessage):
-            await ctx.send("```\nThis command cannot be used in DMs.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nThis command cannot be used in DMs.\n```", delete_after=5)
             return
         
         # Max concurrency reached
         if isinstance(error, commands.MaxConcurrencyReached):
-            await ctx.send(f"```\nThis command is already being used. Please wait.\n```", ephemeral=True, delete_after=5)
+            await ctx.send(f"```\nThis command is already being used. Please wait.\n```", delete_after=5)
             return
         
         # NSFW channel required
         if isinstance(error, commands.NSFWChannelRequired):
-            await ctx.send("```\nThis command can only be used in NSFW channels.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nThis command can only be used in NSFW channels.\n```", delete_after=5)
             return
         
-        # Thread only
-        if isinstance(error, commands.ThreadOnlyError):
-            await ctx.send("```\nThis command can only be used in threads.\n```", ephemeral=True, delete_after=5)
-            return
+        # REMOVED: ThreadOnlyError (doesn't exist in this version)
         
         # Role hierarchy issues
         if isinstance(error, commands.RoleNotFound):
-            await ctx.send("```\nRole not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nRole not found.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.MemberNotFound):
-            await ctx.send("```\nMember not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nMember not found.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.UserNotFound):
-            await ctx.send("```\nUser not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nUser not found.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.ChannelNotFound):
-            await ctx.send("```\nChannel not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nChannel not found.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.ChannelNotReadable):
-            await ctx.send("```\nI cannot read that channel.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nI cannot read that channel.\n```", delete_after=5)
             return
         
         # Message not found
         if isinstance(error, commands.MessageNotFound):
-            await ctx.send("```\nMessage not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nMessage not found.\n```", delete_after=5)
             return
         
         # Emoji not found
         if isinstance(error, commands.EmojiNotFound):
-            await ctx.send("```\nEmoji not found.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nEmoji not found.\n```", delete_after=5)
             return
         
         # Partial emoji conversion
         if isinstance(error, commands.PartialEmojiConversionFailure):
-            await ctx.send("```\nInvalid emoji format.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nInvalid emoji format.\n```", delete_after=5)
             return
         
         # ========== CONVERSION ERRORS ==========
         if isinstance(error, commands.BadBoolArgument):
-            await ctx.send("```\nInvalid boolean value. Use yes/no, on/off, true/false.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nInvalid boolean value. Use yes/no, on/off, true/false.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.BadInviteArgument):
-            await ctx.send("```\nInvalid invite link.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nInvalid invite link.\n```", delete_after=5)
             return
         
         if isinstance(error, commands.BadColourArgument):
-            await ctx.send("```\nInvalid color format. Use #RRGGBB.\n```", ephemeral=True, delete_after=5)
+            await ctx.send("```\nInvalid color format. Use #RRGGBB.\n```", delete_after=5)
             return
         
         # ========== UNEXPECTED ERRORS (Log to console) ==========
@@ -160,7 +160,10 @@ class ErrorHandler(commands.Cog):
         print(f"{'='*60}\n")
         
         # Send generic error to user
-        await ctx.send("```\nAn unexpected error occurred. Please try again later.\n```", ephemeral=True, delete_after=10)
+        try:
+            await ctx.send("```\nAn unexpected error occurred. Please try again later.\n```", delete_after=10)
+        except:
+            pass
 
     @commands.Cog.listener()
     async def on_app_command_error(self, interaction, error):
@@ -222,10 +225,7 @@ class ErrorHandler(commands.Cog):
                 await interaction.response.send_message(f"```\nThis command can only be used in NSFW channels.\n```", ephemeral=True)
                 return
             
-            # Thread only
-            if isinstance(error, commands.ThreadOnlyError):
-                await interaction.response.send_message(f"```\nThis command can only be used in threads.\n```", ephemeral=True)
-                return
+            # REMOVED: ThreadOnlyError
             
             # Not found errors
             if isinstance(error, commands.RoleNotFound):

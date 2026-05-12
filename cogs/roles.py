@@ -58,7 +58,7 @@ class Roles(commands.Cog):
             pass
 
     # ========== WELCOME / FAREWELL ==========
-    @commands.hybrid_group(name="welcome", aliases=["wl", "greet"])
+    @commands.hybrid_group(name="ww", aliases=["wl", "greet"])
     @commands.has_permissions(manage_guild=True)
     async def welcome(self, ctx):
         """Welcome message configuration"""

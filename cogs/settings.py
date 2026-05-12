@@ -189,7 +189,7 @@ class Settings(commands.Cog):
         view.add_item(SettingsSelect(ctx))
         await ctx.send(embed=embed, view=view, ephemeral=True)
 
-    # ========== ALIAS MESSAGE HANDLER ==========
+    # ========== ALIAS MESSAGE HANDLER (FIXED - NO DOUBLE PROCESSING) ==========
     @commands.Cog.listener()
     async def on_message(self, message):
         if message.author.bot or not message.guild:
@@ -217,12 +217,16 @@ class Settings(commands.Cog):
         )
         await db.close()
         
+        # If it's an alias, transform the message
         if alias_data:
             message.content = f"{prefix}{alias_data['command_name']} {' '.join(parts[1:])}"
+            # Process the transformed command
             await self.bot.process_commands(message)
             return
         
-        await self.bot.process_commands(message)
+        # ❌ REMOVED THE DUPLICATE process_commands CALL HERE
+        # The bot will automatically process commands, so we don't need to call it again!
+        # await self.bot.process_commands(message)  <-- DELETE THIS LINE
 
 
 async def setup(bot):

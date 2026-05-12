@@ -9,7 +9,7 @@ class Activity(commands.Cog):
         self.bot = bot
         self.progress_cache = {}
 
-    @commands.hybrid_group(name="activerole", aliases=["act", "ar"])
+    @commands.hybrid_group(name="activerole", aliases=["act", "arr"])
     @commands.has_permissions(manage_roles=True)
     async def activerole(self, ctx):
         """Auto-roles based on activity milestones."""

@@ -1,28 +1,36 @@
+import os
+import sys
+import time
+import traceback
+import threading
+from dotenv import load_dotenv
+
+# ========== IMPORTS ==========
 import discord
 from discord.ext import commands
-import asyncio, os, traceback, time, threading
-from dotenv import load_dotenv
 
 load_dotenv()
 
+# ========== BOT CLASS ==========
 class WingsForMyself(commands.Bot):
     def __init__(self):
         intents = discord.Intents.all()
         super().__init__(
-            command_prefix=",,",  # placeholder, will be overridden
+            command_prefix=self.get_prefix,
             intents=intents,
-            help_command=None,
+            help_command=None,  # ✅ Disable default help command
             case_insensitive=True,
         )
         self.logging = None
         self.snipe_cache = {}
         self.esnipe_cache = {}
         self.start_time = time.time()
+        self.processed_messages = set()
 
     async def get_prefix(self, message):
-        """Return the guild‑specific prefix, fall back to ',,'."""
+        """Return guild-specific prefix"""
         if not message.guild:
-            return commands.when_mentioned_or(",,")(self, message)
+            return ",,"
 
         try:
             from systems.database import Database
@@ -32,15 +40,18 @@ class WingsForMyself(commands.Bot):
                 (message.guild.id,)
             )
             await db.close()
-            prefix = config['prefix'] if config and config['prefix'] else ",,"
+            return config['prefix'] if config and config['prefix'] else ",,"
         except:
-            prefix = ",,"
-
-        return commands.when_mentioned_or(prefix)(self, message)
+            return ",,"
 
     async def setup_hook(self):
+        """Load all cogs and setup the bot"""
         from systems.database import Database
         from systems.logging import LoggingSystem
+
+        print("\n" + "="*50)
+        print("🔧 Loading cogs...")
+        print("="*50)
 
         db = Database()
         await db.setup()
@@ -49,6 +60,7 @@ class WingsForMyself(commands.Bot):
         self.logging = LoggingSystem(self)
 
         cogs = [
+            "cogs.help",
             "cogs.errors",
             "cogs.events",
             "cogs.moderation",
@@ -71,27 +83,38 @@ class WingsForMyself(commands.Bot):
             "cogs.auto",
         ]
 
+        loaded_count = 0
         for cog in cogs:
             try:
+                if cog in self.extensions:
+                    continue
                 await self.load_extension(cog)
+                loaded_count += 1
                 print(f"✅ {cog}")
             except Exception as e:
                 print(f"❌ {cog}: {e}")
-                traceback.print_exc()
 
-        # ❌ REMOVED: self.tree.clear_commands(guild=None)
-        # This was causing commands to be registered twice.
+        print(f"\n✅ Loaded {loaded_count}/{len(cogs)} cogs")
+        print(f"✅ Total commands: {len(self.commands)}")
+        print("="*50 + "\n")
 
-        # ✔️ Correct sync
         await self.tree.sync()
-        print("✅ Slash commands synced")
+        print("✅ Slash commands synced\n")
 
-        from dashboard import run_dashboard
-        threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
-        print("🌐 Dashboard on port 10000")
+        try:
+            from dashboard import run_dashboard
+            threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
+            print("🌐 Dashboard started\n")
+        except Exception as e:
+            print(f"⚠️ Dashboard failed: {e}\n")
 
     async def on_ready(self):
-        print(f"🟢 {self.user} online in {len(self.guilds)} guilds")
+        print("="*50)
+        print(f"🟢 {self.user} is online!")
+        print(f"🟢 Guilds: {len(self.guilds)}")
+        print(f"🟢 Members: {sum(g.member_count or 0 for g in self.guilds)}")
+        print("="*50 + "\n")
+        
         await self.change_presence(activity=discord.Activity(
             type=discord.ActivityType.watching, name=",,help"
         ))
@@ -99,7 +122,30 @@ class WingsForMyself(commands.Bot):
     async def on_message(self, message):
         if message.author.bot:
             return
+        
+        if message.id in self.processed_messages:
+            return
+        
+        self.processed_messages.add(message.id)
+        
+        if len(self.processed_messages) > 1000:
+            self.processed_messages.clear()
+        
         await self.process_commands(message)
 
-bot = WingsForMyself()
-bot.run(os.getenv("BOT_TOKEN"))
+
+# ========== RUN BOT ==========
+if __name__ == "__main__":
+    print("\n" + "="*50)
+    print("🚀 Starting WingsForMyself")
+    print("="*50 + "\n")
+    
+    bot = WingsForMyself()
+    
+    try:
+        bot.run(os.getenv("BOT_TOKEN"))
+    except KeyboardInterrupt:
+        print("\n⚠️ Bot stopped")
+    except Exception as e:
+        print(f"\n❌ Error: {e}")
+        traceback.print_exc()

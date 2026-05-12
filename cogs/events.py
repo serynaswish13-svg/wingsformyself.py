@@ -312,6 +312,9 @@ class Events(commands.Cog):
         
         await ctx.send(embed=embed, ephemeral=True)
 
+        print("Loaded Events Cog")
+
+
 
 async def setup(bot):
     await bot.add_cog(Events(bot))
