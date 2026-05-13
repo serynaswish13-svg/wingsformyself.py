@@ -18,7 +18,7 @@ class WingsForMyself(commands.Bot):
         super().__init__(
             command_prefix=self.get_prefix,
             intents=intents,
-            help_command=None,  # ✅ Disable default help command
+            help_command=None,
             case_insensitive=True,
         )
         self.logging = None
@@ -44,6 +44,25 @@ class WingsForMyself(commands.Bot):
         except:
             return ",,"
 
+    async def setup_health_server(self):
+        """Silent health server to keep bot awake on Render"""
+        try:
+            from aiohttp import web
+            
+            async def health_check(request):
+                return web.Response(text="OK", status=200)
+            
+            app = web.Application()
+            app.router.add_get('/health', health_check)
+            app.router.add_get('/ping', health_check)
+            
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, '0.0.0.0', 8080)
+            await site.start()
+        except Exception as e:
+            pass  # Silent fail - not critical
+
     async def setup_hook(self):
         """Load all cogs and setup the bot"""
         from systems.database import Database
@@ -53,12 +72,15 @@ class WingsForMyself(commands.Bot):
         print("🔧 Loading cogs...")
         print("="*50)
 
+        # Setup database
         db = Database()
         await db.setup()
         await db.close()
 
+        # Setup logging
         self.logging = LoggingSystem(self)
 
+        # List of cogs to load
         cogs = [
             "cogs.help",
             "cogs.errors",
@@ -83,6 +105,7 @@ class WingsForMyself(commands.Bot):
             "cogs.auto",
         ]
 
+        # Load cogs
         loaded_count = 0
         for cog in cogs:
             try:
@@ -98,9 +121,14 @@ class WingsForMyself(commands.Bot):
         print(f"✅ Total commands: {len(self.commands)}")
         print("="*50 + "\n")
 
+        # Sync slash commands
         await self.tree.sync()
         print("✅ Slash commands synced\n")
 
+        # Start health server for Render
+        await self.setup_health_server()
+
+        # Start dashboard
         try:
             from dashboard import run_dashboard
             threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
