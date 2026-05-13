@@ -459,7 +459,7 @@ class AutoMod(commands.Cog):
 
     # ========== WHITELIST COMMANDS ==========
     
-    @commands.group(name="wl", invoke_without_command=True)
+    @commands.group(name="wlist", invoke_without_command=True)
     @commands.has_permissions(administrator=True)
     async def whitelist(self, ctx):
         """Whitelist management - ,,wl add user/@role/#channel"""

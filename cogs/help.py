@@ -120,8 +120,8 @@ class HelpCog(commands.Cog):
                     ("modsetup", "Auto setup moderation system"),
                 ]
             },
-            "🤖 AutoMod": {
-                "emoji": "🤖",
+            " AutoMod": {
+                "emoji": "",
                 "description": "Automatic Moderation",
                 "commands": [
                     ("am status", "Show automod status"),
@@ -134,16 +134,16 @@ class HelpCog(commands.Cog):
                     ("am nsfwpunish", "Set NSFW punishment (delete/mute/kick/ban)"),
                     ("am spamthreshold", "Set spam threshold (2-20)"),
                     ("am spamaction", "Set spam action (delete/mute/kick/ban)"),
-                    ("wl add", "Whitelist user/role/channel"),
-                    ("wl remove", "Remove from whitelist"),
-                    ("wl list", "List whitelisted items"),
+                    ("wlist add", "Whitelist user/role/channel"),
+                    ("wlist remove", "Remove from whitelist"),
+                    ("wlist list", "List whitelisted items"),
                     ("bl add", "Blacklist user/role/channel"),
                     ("bl remove", "Remove from blacklist"),
                     ("bl list", "List blacklisted items"),
                 ]
             },
-            "🎙️ Voice": {
-                "emoji": "🎙️",
+            " Voice": {
+                "emoji": "",
                 "description": "Temporary Voice Channels",
                 "commands": [
                     ("vc", "Show all VC commands"),
@@ -160,8 +160,8 @@ class HelpCog(commands.Cog):
                     ("vc info", "Show VC info"),
                 ]
             },
-            "💰 Economy": {
-                "emoji": "💰",
+            " Economy": {
+                "emoji": "",
                 "description": "Economy System",
                 "commands": [
                     ("bal", "Check balance"),
@@ -173,8 +173,8 @@ class HelpCog(commands.Cog):
                     ("rob", "Rob a user"),
                 ]
             },
-            "📈 Leveling": {
-                "emoji": "📈",
+            " Leveling": {
+                "emoji": "",
                 "description": "Leveling System",
                 "commands": [
                     ("rank", "Check your rank"),
@@ -182,8 +182,8 @@ class HelpCog(commands.Cog):
                     ("lc", "Level config (xp/cooldown/channel/dm)"),
                 ]
             },
-            "🎭 Roles": {
-                "emoji": "🎭",
+            " Roles": {
+                "emoji": "",
                 "description": "Role Management",
                 "commands": [
                     ("r give", "Give a role to user"),
