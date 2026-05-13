@@ -55,7 +55,7 @@ class HelpView(View):
     async def show_home(self, interaction):
         embed = discord.Embed(
             title="🍃 WingsForMyself",
-            description=f"```\nServers: {len(interaction.client.guilds)}\nCommands: 120+\nCategories: {len(self.categories)}\nPrefix: ,,\nSlash: /\n```\nSelect a category from the dropdown.",
+            description=f"```\nServers: {len(interaction.client.guilds)}\nCommands: 150+\nCategories: {len(self.categories)}\nPrefix: ,,\nSlash: /\n```\nSelect a category from the dropdown.",
             color=0x2d8a4e,
             timestamp=datetime.utcnow()
         )
@@ -103,6 +103,10 @@ class HelpCog(commands.Cog):
                     ("imute", "Image mute (can't send images)"),
                     ("unrmute", "Remove reaction mute"),
                     ("unimute", "Remove image mute"),
+                    ("cmute", "Mute user in current channel only"),
+                    ("cunmute", "Unmute user in current channel"),
+                    ("cmuteinfo", "Check channel mute status"),
+                    ("cmutelist", "List muted users in channel"),
                     ("jail", "Jail a user"),
                     ("unjail", "Release from jail"),
                     ("jailtoggle", "Toggle jail role stripping"),
@@ -120,12 +124,22 @@ class HelpCog(commands.Cog):
                 "emoji": "🤖",
                 "description": "Automatic Moderation",
                 "commands": [
-                    ("NSFW Filter", "Blocks explicit content"),
-                    ("Spam Filter", "Detects and punishes spam"),
-                    ("Caps Filter", "Blocks excessive caps"),
-                    ("Link Filter", "Blocks website links"),
-                    ("Invite Filter", "Blocks Discord invites"),
-                    ("Blacklist", "Blocks specific words"),
+                    ("am status", "Show automod status"),
+                    ("am nsfw on/off", "Toggle NSFW filter"),
+                    ("am spam on/off", "Toggle spam filter"),
+                    ("am caps on/off", "Toggle caps filter"),
+                    ("am links on/off", "Toggle link filter"),
+                    ("am invites on/off", "Toggle invite filter"),
+                    ("am blacklist on/off", "Toggle word blacklist"),
+                    ("am nsfwpunish", "Set NSFW punishment (delete/mute/kick/ban)"),
+                    ("am spamthreshold", "Set spam threshold (2-20)"),
+                    ("am spamaction", "Set spam action (delete/mute/kick/ban)"),
+                    ("wl add", "Whitelist user/role/channel"),
+                    ("wl remove", "Remove from whitelist"),
+                    ("wl list", "List whitelisted items"),
+                    ("bl add", "Blacklist user/role/channel"),
+                    ("bl remove", "Remove from blacklist"),
+                    ("bl list", "List blacklisted items"),
                 ]
             },
             "🎙️ Voice": {
@@ -294,7 +308,7 @@ class HelpCog(commands.Cog):
         view = HelpView(categories)
         embed = discord.Embed(
             title="🍃 WingsForMyself Help",
-            description=f"```\nPrefix: ,,\nSlash: /\nTotal Commands: 120+\nCategories: {len(categories)}\n\nSelect a category from the dropdown\nEach category shows available commands\n```",
+            description=f"```\nPrefix: ,,\nSlash: /\nTotal Commands: 150+\nCategories: {len(categories)}\n\nSelect a category from the dropdown\nEach category shows available commands\n```",
             color=0x2d8a4e,
             timestamp=datetime.utcnow()
         )
