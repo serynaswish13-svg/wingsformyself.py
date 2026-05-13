@@ -1,5 +1,4 @@
 discord.py[voice]==2.4.0
-audioop-lts
 yt-dlp==2024.12.13
 spotipy==2.24.0
 python-dotenv==1.0.0
