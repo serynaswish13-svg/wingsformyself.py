@@ -528,7 +528,7 @@ class Database:
                 webhook_avatar TEXT
             );
 
-                        -- ========== BOOSTER SYSTEM ==========
+            -- ========== BOOSTER SYSTEM ==========
             CREATE TABLE IF NOT EXISTS booster_config (
                 guild_id INTEGER PRIMARY KEY,
                 enabled INTEGER DEFAULT 0,
@@ -567,10 +567,11 @@ class Database:
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(guild_id, target_id, target_type)
             );
-                        """
+            """
             await conn.executescript(schema)
             await conn.commit()
-                async def execute(self, query, params=None):
+
+    async def execute(self, query, params=None):
         async with self._lock:
             conn = await self.get_connection()
             cursor = await conn.execute(query, params or ())
