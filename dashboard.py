@@ -212,7 +212,7 @@ def commands_page():
         "Economy": [("bal","Balance"),("daily","Daily"),("work","Work"),("deposit/withdraw","Bank"),("give","Give coins"),("rob","Rob")],
         "Leveling": [("rank","Rank"),("lb","Leaderboard"),("lc","Level config")],
         "Music": [("play","Play from YouTube/SoundCloud"),("stop","Stop music"),("pause","Pause"),("resume","Resume"),("skip","Skip"),("queue","Show queue"),("np","Now playing"),("loop","Toggle loop"),("volume","Set volume")],
-        "Automod": [("wl add","Whitelist user/role/channel"),("bl add","Blacklist user/role/channel"),("wl list","List whitelisted"),("bl list","List blacklisted")],
+        "Automod": [("wll add","Whitelist user/role/channel"),("bl add","Blacklist user/role/channel"),("wl list","List whitelisted"),("bl list","List blacklisted")],
         "Utility": [("ping","Latency"),("afk","AFK"),("dashboard","Web panel"),("snipe","Snipe deleted"),("remind","Set reminder")],
     }
     html = ""
