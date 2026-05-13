@@ -13,10 +13,10 @@ def safe_avatar_url(user):
 class HelpSelect(Select):
     def __init__(self, categories):
         options = [
-            discord.SelectOption(label=name, description=cat['description'][:100], emoji=cat.get('emoji', '📄'))
+            discord.SelectOption(label=name, description=cat['description'][:100])
             for name, cat in categories.items()
         ]
-        super().__init__(placeholder="Select a category...", options=options, row=0)
+        super().__init__(placeholder="[ SELECT A CATEGORY ]", options=options, row=0)
         self.categories = categories
 
     async def callback(self, interaction):
@@ -29,7 +29,7 @@ class HelpSelect(Select):
         lines.append("```")
         
         embed = discord.Embed(
-            title=f"🍃 {self.values[0]}",
+            title=f"[ {self.values[0]} ]",
             description="\n".join(lines),
             color=0x2d8a4e,
             timestamp=datetime.utcnow()
@@ -43,18 +43,18 @@ class HelpView(View):
         self.add_item(HelpSelect(categories))
         self.categories = categories
 
-    @discord.ui.button(label="🏠 Home", style=discord.ButtonStyle.success, row=1)
+    @discord.ui.button(label="[ HOME ]", style=discord.ButtonStyle.success, row=1)
     async def home(self, interaction, button):
         await self.show_home(interaction)
 
-    @discord.ui.button(label="❌ Close", style=discord.ButtonStyle.danger, row=1)
+    @discord.ui.button(label="[ X ]", style=discord.ButtonStyle.danger, row=1)
     async def close(self, interaction, button):
         await interaction.message.delete()
-        await interaction.response.send_message("🍃 Menu closed.", ephemeral=True, delete_after=3)
+        await interaction.response.send_message("[ MENU CLOSED ]", ephemeral=True, delete_after=3)
 
     async def show_home(self, interaction):
         embed = discord.Embed(
-            title="🍃 WingsForMyself",
+            title="[ WINGSFORMYSELF ]",
             description=f"```\nServers: {len(interaction.client.guilds)}\nCommands: 150+\nCategories: {len(self.categories)}\nPrefix: ,,\nSlash: /\n```\nSelect a category from the dropdown.",
             color=0x2d8a4e,
             timestamp=datetime.utcnow()
@@ -73,8 +73,7 @@ class HelpCog(commands.Cog):
         """Show bot help menu"""
         
         categories = {
-            "📊 Stats": {
-                "emoji": "📊",
+            "[ STATS ]": {
                 "description": "Statistics & Information",
                 "commands": [
                     ("stats", "User stats with dropdown"),
@@ -88,8 +87,7 @@ class HelpCog(commands.Cog):
                     ("uptime", "Bot uptime"),
                 ]
             },
-            "🛡️ Moderation": {
-                "emoji": "🛡️",
+            "[ MODERATION ]": {
                 "description": "Moderation Tools",
                 "commands": [
                     ("ban", "Ban a user"),
@@ -120,8 +118,7 @@ class HelpCog(commands.Cog):
                     ("modsetup", "Auto setup moderation system"),
                 ]
             },
-            " AutoMod": {
-                "emoji": "",
+            "[ AUTOMOD ]": {
                 "description": "Automatic Moderation",
                 "commands": [
                     ("am status", "Show automod status"),
@@ -134,16 +131,15 @@ class HelpCog(commands.Cog):
                     ("am nsfwpunish", "Set NSFW punishment (delete/mute/kick/ban)"),
                     ("am spamthreshold", "Set spam threshold (2-20)"),
                     ("am spamaction", "Set spam action (delete/mute/kick/ban)"),
-                    ("wlist add", "Whitelist user/role/channel"),
-                    ("wlist remove", "Remove from whitelist"),
-                    ("wlist list", "List whitelisted items"),
+                    ("wl add", "Whitelist user/role/channel"),
+                    ("wl remove", "Remove from whitelist"),
+                    ("wl list", "List whitelisted items"),
                     ("bl add", "Blacklist user/role/channel"),
                     ("bl remove", "Remove from blacklist"),
                     ("bl list", "List blacklisted items"),
                 ]
             },
-            " Voice": {
-                "emoji": "",
+            "[ VOICE ]": {
                 "description": "Temporary Voice Channels",
                 "commands": [
                     ("vc", "Show all VC commands"),
@@ -160,8 +156,7 @@ class HelpCog(commands.Cog):
                     ("vc info", "Show VC info"),
                 ]
             },
-            " Economy": {
-                "emoji": "",
+            "[ ECONOMY ]": {
                 "description": "Economy System",
                 "commands": [
                     ("bal", "Check balance"),
@@ -173,8 +168,7 @@ class HelpCog(commands.Cog):
                     ("rob", "Rob a user"),
                 ]
             },
-            " Leveling": {
-                "emoji": "",
+            "[ LEVELING ]": {
                 "description": "Leveling System",
                 "commands": [
                     ("rank", "Check your rank"),
@@ -182,8 +176,7 @@ class HelpCog(commands.Cog):
                     ("lc", "Level config (xp/cooldown/channel/dm)"),
                 ]
             },
-            " Roles": {
-                "emoji": "",
+            "[ ROLES ]": {
                 "description": "Role Management",
                 "commands": [
                     ("r give", "Give a role to user"),
@@ -193,8 +186,7 @@ class HelpCog(commands.Cog):
                     ("farewell", "Set goodbye channel"),
                 ]
             },
-            "⚡ Activity": {
-                "emoji": "⚡",
+            "[ ACTIVITY ]": {
                 "description": "Activity Roles",
                 "commands": [
                     ("ar add", "Add activity role"),
@@ -202,8 +194,7 @@ class HelpCog(commands.Cog):
                     ("ar check", "Check user progress"),
                 ]
             },
-            "😊 Reactions": {
-                "emoji": "😊",
+            "[ REACTIONS ]": {
                 "description": "Reaction Roles",
                 "commands": [
                     ("rr", "Create reaction role"),
@@ -214,8 +205,7 @@ class HelpCog(commands.Cog):
                     ("popstats", "Popularity stats"),
                 ]
             },
-            "🔗 Webhooks": {
-                "emoji": "🔗",
+            "[ WEBHOOKS ]": {
                 "description": "Webhook Manager",
                 "commands": [
                     ("webhook", "Webhook control panel"),
@@ -224,8 +214,7 @@ class HelpCog(commands.Cog):
                     ("whlist", "List webhooks"),
                 ]
             },
-            "🎵 Music": {
-                "emoji": "🎵",
+            "[ MUSIC ]": {
                 "description": "YouTube & SoundCloud Music",
                 "commands": [
                     ("play", "Play a song from YouTube or SoundCloud"),
@@ -239,8 +228,7 @@ class HelpCog(commands.Cog):
                     ("volume", "Set volume (0-100)"),
                 ]
             },
-            "🔧 Utility": {
-                "emoji": "🔧",
+            "[ UTILITY ]": {
                 "description": "Utility Commands",
                 "commands": [
                     ("snipe", "Snipe deleted message"),
@@ -254,37 +242,32 @@ class HelpCog(commands.Cog):
                     ("autopublish", "Auto publish announcements"),
                 ]
             },
-            "🍃 Vanity": {
-                "emoji": "🍃",
+            "[ VANITY ]": {
                 "description": "Vanity URL System",
                 "commands": [
                     ("vanity", "Vanity URL manager"),
                 ]
             },
-            "📝 Forms": {
-                "emoji": "📝",
+            "[ FORMS ]": {
                 "description": "Application Forms",
                 "commands": [
                     ("form", "Create application form"),
                 ]
             },
-            "📋 Sticky": {
-                "emoji": "📋",
+            "[ STICKY ]": {
                 "description": "Sticky Messages",
                 "commands": [
                     ("sticky", "Sticky message manager"),
                 ]
             },
-            "🤖 Auto": {
-                "emoji": "🤖",
+            "[ AUTO ]": {
                 "description": "Auto Features",
                 "commands": [
                     ("giveaway", "Create giveaway"),
                     ("schedule", "Schedule messages"),
                 ]
             },
-            "🎁 Booster": {
-                "emoji": "🎁",
+            "[ BOOSTER ]": {
                 "description": "Booster Perks",
                 "commands": [
                     ("booster", "Booster info"),
@@ -293,8 +276,7 @@ class HelpCog(commands.Cog):
                     ("boosterd", "Booster role"),
                 ]
             },
-            "⚙️ Settings": {
-                "emoji": "⚙️",
+            "[ SETTINGS ]": {
                 "description": "Server Settings",
                 "commands": [
                     ("settings prefix", "Change bot prefix"),
@@ -307,7 +289,7 @@ class HelpCog(commands.Cog):
         
         view = HelpView(categories)
         embed = discord.Embed(
-            title="🍃 WingsForMyself Help",
+            title="[ WINGSFORMYSELF HELP ]",
             description=f"```\nPrefix: ,,\nSlash: /\nTotal Commands: 150+\nCategories: {len(categories)}\n\nSelect a category from the dropdown\nEach category shows available commands\n```",
             color=0x2d8a4e,
             timestamp=datetime.utcnow()
