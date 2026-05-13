@@ -7,18 +7,23 @@ import asyncio
 import re
 import yt_dlp as youtube_dl
 
-# Simple FFmpeg options
+# Updated FFmpeg options
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-    'options': '-vn'
+    'options': '-vn -bufsize 64k'
 }
 
+# Updated yt-dlp options with better extraction
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
     'no_warnings': True,
     'default_search': 'ytsearch',
     'ignoreerrors': True,
+    'extract_flat': False,
+    'source_address': '0.0.0.0',
+    'geo_bypass': True,
+    'no_check_certificate': True,
 }
 
 
@@ -70,6 +75,11 @@ class MusicPlayer:
         self.is_playing = False
 
     async def play_next(self):
+        if hasattr(self, 'loop') and self.loop and self.current:
+            title, url, requester = self.current
+            await self.play_song(url, title, requester)
+            return
+        
         if self.queue:
             title, url, requester = self.queue.pop(0)
             self.current = (title, url, requester)
@@ -85,17 +95,24 @@ class MusicPlayer:
             asyncio.run_coroutine_threadsafe(self.play_next(), self.ctx.bot.loop)
 
         try:
-            source = await discord.FFmpegOpusAudio.from_probe(
-                url, 
+            # Use FFmpegPCMAudio directly (more reliable)
+            source = discord.FFmpegPCMAudio(
+                url,
                 before_options=FFMPEG_OPTIONS['before_options'],
                 options=FFMPEG_OPTIONS['options']
             )
+            
+            # Apply volume if available
+            if hasattr(source, 'volume'):
+                source.volume = 0.5
+            
             self.voice_client.play(source, after=after_playing)
             
             embed = discord.Embed(
                 title="🎵 Now Playing",
                 description=f"**{title}**",
-                color=0x2d8a4e
+                color=0x2d8a4e,
+                timestamp=datetime.utcnow()
             )
             embed.set_footer(text=f"Requested by {requester}")
             
@@ -103,7 +120,8 @@ class MusicPlayer:
             await self.ctx.send(embed=embed, view=view)
             
         except Exception as e:
-            await self.ctx.send(f"❌ Error: {str(e)[:100]}")
+            print(f"Playback error: {e}")
+            await self.ctx.send(f"❌ Error playing: {str(e)[:200]}")
             await self.play_next()
 
 
@@ -113,63 +131,113 @@ class Music(commands.Cog):
         self.players = {}
 
     async def get_audio(self, query):
+        """Extract audio URL from YouTube search or URL"""
         with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
             try:
-                if re.match(r'^https?://', query):
+                # Handle URLs directly
+                if re.match(r'^https?://(www\.)?(youtube\.com|youtu\.be|soundcloud\.com)', query):
                     info = ydl.extract_info(query, download=False)
+                    if not info:
+                        return None, None
                 else:
-                    info = ydl.extract_info(f"ytsearch:{query}", download=False)
+                    # Search YouTube
+                    search_query = f"ytsearch:{query}"
+                    info = ydl.extract_info(search_query, download=False)
                     if info and 'entries' in info and info['entries']:
                         info = info['entries'][0]
                     else:
                         return None, None
                 
                 title = info.get('title', 'Unknown')
-                url = info.get('url', info.get('webpage_url'))
                 
-                if not url and 'formats' in info:
+                # Get the best audio URL
+                url = None
+                
+                # Try to get direct URL first
+                if 'url' in info:
+                    url = info['url']
+                # Then try formats
+                elif 'formats' in info:
+                    # Priority: best audio-only format
                     for f in info['formats']:
-                        if f.get('acodec') != 'none':
+                        if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
                             url = f['url']
                             break
+                    # Fallback: best audio quality
+                    if not url:
+                        for f in info['formats']:
+                            if f.get('acodec') != 'none':
+                                if not url or f.get('abr', 0) > best_abr:
+                                    url = f['url']
+                                    best_abr = f.get('abr', 0)
                 
+                # Last resort: try web page URL
+                if not url and 'webpage_url' in info:
+                    url = info['webpage_url']
+                
+                if not url:
+                    print(f"No URL found for: {title}")
+                    return None, None
+                
+                print(f"Found: {title} - {url[:100]}...")
                 return title, url
+                
             except Exception as e:
-                print(f"Error: {e}")
+                print(f"Extract error: {e}")
                 return None, None
 
-    # ========== SIMPLE PLAY COMMAND (NOT A GROUP) ==========
-    
     @commands.command(name="play", aliases=["p"])
-    async def play(self, ctx, *, query: str):
+    async def play(self, ctx, *, query: str = None):
         """Play a song - ,,play Never Gonna Give You Up"""
+        
+        # Show help if no query
+        if not query:
+            embed = discord.Embed(
+                title="🎵 How to play music",
+                description="```\n,,play <song name> - Play from YouTube\n,,play <URL>        - Play from link\n\nExamples:\n,,play Never Gonna Give You Up\n,,play https://youtube.com/watch?v=dQw4w9WgXcQ\n```",
+                color=0x2d8a4e
+            )
+            return await ctx.send(embed=embed, ephemeral=True)
+        
+        # Check voice channel
         if not ctx.author.voice:
-            return await ctx.send("❌ Join a voice channel first.", ephemeral=True)
+            return await ctx.send("❌ You need to be in a voice channel first!", ephemeral=True)
         
+        voice_channel = ctx.author.voice.channel
         voice_client = ctx.voice_client
+        
+        # Connect to voice channel
         if not voice_client:
-            voice_client = await ctx.author.voice.channel.connect()
-            await ctx.send(f"✅ Joined {ctx.author.voice.channel.mention}", ephemeral=True)
+            try:
+                voice_client = await voice_channel.connect()
+                await ctx.send(f"✅ Joined {voice_channel.mention}")
+            except Exception as e:
+                return await ctx.send(f"❌ Failed to join voice channel: {str(e)[:100]}")
         
+        # Check same channel
         if ctx.author.voice.channel != voice_client.channel:
-            return await ctx.send("❌ You're not in the bot's voice channel.", ephemeral=True)
+            return await ctx.send("❌ You're not in the same voice channel as the bot!", ephemeral=True)
         
-        await ctx.defer()
-        searching = await ctx.send("🔍 Searching...")
+        # Send searching message
+        searching = await ctx.send("🔍 Searching for audio...")
         
+        # Get audio
         title, url = await self.get_audio(query)
         
-        if not title:
-            await searching.edit(content=f"❌ No results for: {query}")
+        if not title or not url:
+            await searching.edit(content=f"❌ No results found for: **{query}**\nTry using a YouTube URL instead.")
             return
         
+        # Get or create player
         player = self.players.get(ctx.guild.id)
         if not player:
             player = MusicPlayer(ctx, voice_client)
             self.players[ctx.guild.id] = player
         
+        # Add to queue
         player.queue.append((title, url, ctx.author.display_name))
         
+        # Start playing if not already
         if not voice_client.is_playing():
             await player.play_next()
             await searching.edit(content=f"🎵 Now playing: **{title}**")
@@ -187,7 +255,7 @@ class Music(commands.Cog):
             del self.players[ctx.guild.id]
         
         await ctx.voice_client.disconnect()
-        await ctx.send("⏹️ Stopped and left.")
+        await ctx.send("⏹️ Stopped and left voice channel.")
 
     @commands.command(name="pause")
     async def pause(self, ctx):
@@ -221,7 +289,12 @@ class Music(commands.Cog):
         if len(player.queue) > 10:
             queue_list.append(f"... and {len(player.queue) - 10} more")
         
-        await ctx.send("📋 **Queue:**\n" + "\n".join(queue_list))
+        embed = discord.Embed(
+            title="📋 Music Queue",
+            description="\n".join(queue_list),
+            color=0x2d8a4e
+        )
+        await ctx.send(embed=embed)
 
     @commands.command(name="np", aliases=["nowplaying"])
     async def np(self, ctx):
@@ -231,7 +304,12 @@ class Music(commands.Cog):
             return await ctx.send("❌ Nothing playing.", ephemeral=True)
         
         title, _, requester = player.current
-        embed = discord.Embed(title="🎵 Now Playing", description=f"**{title}**\nRequested by: {requester}", color=0x2d8a4e)
+        embed = discord.Embed(
+            title="🎵 Now Playing",
+            description=f"**{title}**\nRequested by: {requester}",
+            color=0x2d8a4e,
+            timestamp=datetime.utcnow()
+        )
         view = MusicControls(ctx, player)
         await ctx.send(embed=embed, view=view)
 
@@ -239,7 +317,7 @@ class Music(commands.Cog):
     async def loop(self, ctx):
         """Toggle loop for the current song"""
         player = self.players.get(ctx.guild.id)
-        if not player:
+        if not player or not player.current:
             return await ctx.send("❌ Nothing playing.", ephemeral=True)
         
         player.loop = not getattr(player, 'loop', False)
