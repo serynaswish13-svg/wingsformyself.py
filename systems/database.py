@@ -570,3 +570,28 @@ class Database:
                         """
             await conn.executescript(schema)
             await conn.commit()
+                async def execute(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            await conn.commit()
+            return cursor
+
+    async def fetch(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            return await cursor.fetchone()
+
+    async def fetchall(self, query, params=None):
+        async with self._lock:
+            conn = await self.get_connection()
+            cursor = await conn.execute(query, params or ())
+            return await cursor.fetchall()
+
+    async def close(self):
+        async with self._lock:
+            if self._connection:
+                await self._connection.close()
+                self._connection = None
+                Database._instance = None
