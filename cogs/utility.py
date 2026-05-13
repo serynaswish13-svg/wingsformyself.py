@@ -5,7 +5,7 @@ from systems.database import Database
 from utils.formatters import format_duration, format_date, parse_time
 from config import Colors
 from datetime import datetime, timedelta
-import asyncio, time, json, random
+import asyncio, time, json, random, os  # Added 'os' import
 from collections import deque
 
 # ========== HELPER FUNCTION FOR SAFE AVATAR ==========
@@ -144,7 +144,8 @@ class Utility(commands.Cog):
                         (amount, datetime.utcnow().isoformat(), user_id, guild_id))
         stats = await db.fetch("SELECT xp, level FROM user_stats WHERE user_id=? AND guild_id=?", (user_id, guild_id))
         if stats:
-            xp, level = stats['xp'], stats['level']
+            xp = stats['xp'] if hasattr(stats, 'keys') else stats[0]
+            level = stats['level'] if hasattr(stats, 'keys') else stats[1]
             needed = 5 * (level ** 2) + 50 * level + 100
             if xp >= needed:
                 new_level = level + 1
@@ -181,12 +182,15 @@ class Utility(commands.Cog):
                 sessions = await db.fetchall("SELECT user_id, guild_id, join_time FROM voice_sessions")
                 now = datetime.utcnow()
                 for session in sessions:
-                    join = datetime.fromisoformat(session['join_time']) if isinstance(session['join_time'], str) else session['join_time']
+                    join_time = session['join_time'] if hasattr(session, 'keys') else session[2]
+                    join = datetime.fromisoformat(join_time) if isinstance(join_time, str) else join_time
                     elapsed = int((now - join).total_seconds())
                     if elapsed >= 60:
-                        await self.add_voice_time(session['user_id'], session['guild_id'], elapsed)
+                        user_id = session['user_id'] if hasattr(session, 'keys') else session[0]
+                        guild_id = session['guild_id'] if hasattr(session, 'keys') else session[1]
+                        await self.add_voice_time(user_id, guild_id, elapsed)
                         await db.execute("UPDATE voice_sessions SET join_time = ? WHERE user_id=? AND guild_id=?", 
-                                       (now.isoformat(), session['user_id'], session['guild_id']))
+                                       (now.isoformat(), user_id, guild_id))
                 await db.close()
             except Exception as e:
                 print(f"Voice stats error: {e}")
@@ -212,8 +216,10 @@ class Utility(commands.Cog):
             if m.id == message.author.id: continue
             afk_u = await db.fetch("SELECT * FROM afk_users WHERE user_id=? AND guild_id=?", (m.id, message.guild.id))
             if afk_u:
-                since = datetime.fromisoformat(afk_u[3]) if isinstance(afk_u[3], str) else afk_u[3]
-                await message.channel.send(f"💤 {m.mention} AFK: {afk_u[2]} (since {format_date(since)})")
+                since_time = afk_u[3] if hasattr(afk_u, '__getitem__') else afk_u['since_time']
+                since = datetime.fromisoformat(since_time) if isinstance(since_time, str) else since_time
+                reason = afk_u[2] if hasattr(afk_u, '__getitem__') else afk_u['reason']
+                await message.channel.send(f"💤 {m.mention} AFK: {reason} (since {format_date(since)})")
         await db.close()
         await self.add_message(message.author.id, message.guild.id)
 
@@ -229,7 +235,8 @@ class Utility(commands.Cog):
         elif before.channel and not after.channel:
             session = await db.fetch("SELECT join_time FROM voice_sessions WHERE user_id=? AND guild_id=?", (member.id, member.guild.id))
             if session:
-                join = datetime.fromisoformat(session[0]) if isinstance(session[0], str) else session[0]
+                join_time = session[0] if hasattr(session, '__getitem__') else session['join_time']
+                join = datetime.fromisoformat(join_time) if isinstance(join_time, str) else join_time
                 elapsed = int((datetime.utcnow() - join).total_seconds())
                 if elapsed > 0:
                     await self.add_voice_time(member.id, member.guild.id, elapsed)
@@ -256,19 +263,22 @@ class Utility(commands.Cog):
         if not stats:
             embed = await self.build_stats_embed(user_id, guild_id, "Messages", [("💬 Total", "0")])
         else:
-            last = "Never" if not stats['last_active'] else format_date(datetime.fromisoformat(stats['last_active']) if isinstance(stats['last_active'], str) else stats['last_active'])
-            embed = await self.build_stats_embed(user_id, guild_id, "Messages", [("💬 Total", f"```{stats['messages']:,}```"), ("🕐 Last", f"```{last}```")])
+            messages = stats['messages'] if hasattr(stats, 'keys') else stats[0]
+            last_active = stats['last_active'] if hasattr(stats, 'keys') else stats[1]
+            last = "Never" if not last_active else format_date(datetime.fromisoformat(last_active) if isinstance(last_active, str) else last_active)
+            embed = await self.build_stats_embed(user_id, guild_id, "Messages", [("💬 Total", f"```{messages:,}```"), ("🕐 Last", f"```{last}```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def voice_stats(self, interaction, user_id, guild_id):
         db = Database()
         stats = await db.fetch("SELECT voice_time FROM user_stats WHERE user_id=? AND guild_id=?", (user_id, guild_id))
         await db.close()
-        if not stats or stats['voice_time'] == 0:
+        if not stats or (stats[0] if hasattr(stats, '__getitem__') else stats['voice_time']) == 0:
             embed = await self.build_stats_embed(user_id, guild_id, "Voice", [("🎙️ Time", "0 hours")])
         else:
-            hours = stats['voice_time'] / 3600
-            embed = await self.build_stats_embed(user_id, guild_id, "Voice", [("🎙️ Total", f"```{format_duration(stats['voice_time'])}```"), ("📊 Hours", f"```{hours:.1f} hours```")])
+            voice_time = stats['voice_time'] if hasattr(stats, 'keys') else stats[0]
+            hours = voice_time / 3600
+            embed = await self.build_stats_embed(user_id, guild_id, "Voice", [("🎙️ Total", f"```{format_duration(voice_time)}```"), ("📊 Hours", f"```{hours:.1f} hours```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def level_stats(self, interaction, user_id, guild_id):
@@ -278,10 +288,12 @@ class Utility(commands.Cog):
         if not stats:
             embed = await self.build_stats_embed(user_id, guild_id, "Level", [("📈 Level", "1"), ("✨ XP", "0")])
         else:
-            needed = 5 * (stats['level'] ** 2) + 50 * stats['level'] + 100
-            progress = int((stats['xp'] / needed) * 100)
+            xp = stats['xp'] if hasattr(stats, 'keys') else stats[0]
+            level = stats['level'] if hasattr(stats, 'keys') else stats[1]
+            needed = 5 * (level ** 2) + 50 * level + 100
+            progress = int((xp / needed) * 100)
             bar = "█" * (progress // 5) + "░" * (20 - (progress // 5))
-            embed = await self.build_stats_embed(user_id, guild_id, "Level", [("📈 Level", f"```{stats['level']}```"), ("✨ XP", f"```{stats['xp']} / {needed}```"), ("📊 Progress", f"```{bar} {progress}%```")])
+            embed = await self.build_stats_embed(user_id, guild_id, "Level", [("📈 Level", f"```{level}```"), ("✨ XP", f"```{xp} / {needed}```"), ("📊 Progress", f"```{bar} {progress}%```")])
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def leaderboard_stats(self, interaction, guild_id):
@@ -292,11 +304,15 @@ class Utility(commands.Cog):
             return await interaction.response.send_message("No stats yet.", ephemeral=True)
         embed = discord.Embed(title="🍃 Leaderboard", color=Colors.PRIMARY)
         for i, row in enumerate(rows, 1):
-            member = interaction.guild.get_member(row['user_id'])
-            name = member.display_name if member else f"User {row['user_id']}"
-            voice_hours = row['voice_time'] / 3600
+            user_id = row['user_id'] if hasattr(row, 'keys') else row[0]
+            messages = row['messages'] if hasattr(row, 'keys') else row[1]
+            voice_time = row['voice_time'] if hasattr(row, 'keys') else row[2]
+            level = row['level'] if hasattr(row, 'keys') else row[3]
+            member = interaction.guild.get_member(user_id)
+            name = member.display_name if member else f"User {user_id}"
+            voice_hours = voice_time / 3600
             medal = ["🥇", "🥈", "🥉"][i-1] if i <= 3 else f"{i}."
-            embed.add_field(name=f"{medal} {name} (Lv {row['level']})", value=f"```💬 {row['messages']:,} msgs | 🎙️ {voice_hours:.1f}h```", inline=False)
+            embed.add_field(name=f"{medal} {name} (Lv {level})", value=f"```💬 {messages:,} msgs | 🎙️ {voice_hours:.1f}h```", inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def stats_embed_response(self, interaction, user_id, guild_id, title, fields):
@@ -428,14 +444,17 @@ class Utility(commands.Cog):
                 db = Database()
                 rows = await db.fetchall("SELECT * FROM reminders WHERE reminded=0 AND remind_at<=?", (datetime.utcnow().isoformat(),))
                 for r in rows:
-                    user = self.bot.get_user(r[1])
+                    user_id = r[1] if hasattr(r, '__getitem__') else r['user_id']
+                    channel_id = r[2] if hasattr(r, '__getitem__') else r['channel_id']
+                    message = r[3] if hasattr(r, '__getitem__') else r['message']
+                    user = self.bot.get_user(user_id)
                     if user:
                         try:
-                            await user.send(f"🍃 Reminder: {r[3]}")
+                            await user.send(f"🍃 Reminder: {message}")
                         except:
-                            ch = self.bot.get_channel(r[2])
+                            ch = self.bot.get_channel(channel_id)
                             if ch:
-                                await ch.send(f"{user.mention} 🍃 Reminder: {r[3]}")
+                                await ch.send(f"{user.mention} 🍃 Reminder: {message}")
                     await db.execute("UPDATE reminders SET reminded=1 WHERE id=?", (r[0],))
                 await db.close()
             except:
@@ -532,18 +551,21 @@ class Utility(commands.Cog):
     async def bal(self, ctx, user: discord.Member = None):
         u = user or ctx.author
         acc = await self.get_account(u.id, ctx.guild.id)
+        wallet = acc['wallet'] if hasattr(acc, 'keys') else acc[0]
+        bank = acc['bank'] if hasattr(acc, 'keys') else acc[1]
         embed = discord.Embed(title=f"🍃 Balance", color=Colors.ECONOMY)
-        embed.add_field(name="Wallet", value=f"```{acc['wallet']:,} coins```", inline=True)
-        embed.add_field(name="Bank", value=f"```{acc['bank']:,} coins```", inline=True)
-        embed.add_field(name="Net", value=f"```{acc['wallet'] + acc['bank']:,} coins```", inline=True)
+        embed.add_field(name="Wallet", value=f"```{wallet:,} coins```", inline=True)
+        embed.add_field(name="Bank", value=f"```{bank:,} coins```", inline=True)
+        embed.add_field(name="Net", value=f"```{wallet + bank:,} coins```", inline=True)
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="daily")
     @commands.cooldown(1, 86400, commands.BucketType.user)
     async def daily(self, ctx):
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
+        wallet = acc['wallet'] if hasattr(acc, 'keys') else acc[0]
         amount = random.randint(100, 300)
-        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] + amount)
+        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=wallet + amount)
         db = Database()
         await db.execute("UPDATE economy SET last_daily=? WHERE user_id=? AND guild_id=?", (datetime.utcnow().isoformat(), ctx.author.id, ctx.guild.id))
         await db.close()
@@ -553,38 +575,45 @@ class Utility(commands.Cog):
     @commands.cooldown(1, 3600, commands.BucketType.user)
     async def work(self, ctx):
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
+        wallet = acc['wallet'] if hasattr(acc, 'keys') else acc[0]
         amount = random.randint(50, 200)
-        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] + amount)
+        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=wallet + amount)
         await ctx.send(f"🍃 Work +{amount}")
 
     @commands.hybrid_command(name="deposit")
     async def deposit(self, ctx, amount: str):
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amt = acc['wallet'] if amount.lower() == "all" else int(amount)
-        if amt > acc['wallet']:
+        wallet = acc['wallet'] if hasattr(acc, 'keys') else acc[0]
+        bank = acc['bank'] if hasattr(acc, 'keys') else acc[1]
+        amt = wallet if amount.lower() == "all" else int(amount)
+        if amt > wallet:
             return await ctx.send("Not enough.", ephemeral=True)
-        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] - amt, bank=acc['bank'] + amt)
+        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=wallet - amt, bank=bank + amt)
         await ctx.send(f"🍃 Deposited {amt}")
 
     @commands.hybrid_command(name="withdraw")
     async def withdraw(self, ctx, amount: str):
         acc = await self.get_account(ctx.author.id, ctx.guild.id)
-        amt = acc['bank'] if amount.lower() == "all" else int(amount)
-        if amt > acc['bank']:
+        wallet = acc['wallet'] if hasattr(acc, 'keys') else acc[0]
+        bank = acc['bank'] if hasattr(acc, 'keys') else acc[1]
+        amt = bank if amount.lower() == "all" else int(amount)
+        if amt > bank:
             return await ctx.send("Not enough.", ephemeral=True)
-        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=acc['wallet'] + amt, bank=acc['bank'] - amt)
+        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=wallet + amt, bank=bank - amt)
         await ctx.send(f"🍃 Withdrew {amt}")
 
     @commands.hybrid_command(name="give")
     async def give(self, ctx, user: discord.Member, amount: int):
         if amount <= 0:
             return await ctx.send("Positive amount.", ephemeral=True)
-        giver = await self.get_account(ctx.author.id, ctx.guild.id)
-        if giver['wallet'] < amount:
+        giver_acc = await self.get_account(ctx.author.id, ctx.guild.id)
+        giver_wallet = giver_acc['wallet'] if hasattr(giver_acc, 'keys') else giver_acc[0]
+        if giver_wallet < amount:
             return await ctx.send("Not enough.", ephemeral=True)
-        receiver = await self.get_account(user.id, ctx.guild.id)
-        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=giver['wallet'] - amount)
-        await self.update_balance(user.id, ctx.guild.id, wallet=receiver['wallet'] + amount)
+        receiver_acc = await self.get_account(user.id, ctx.guild.id)
+        receiver_wallet = receiver_acc['wallet'] if hasattr(receiver_acc, 'keys') else receiver_acc[0]
+        await self.update_balance(ctx.author.id, ctx.guild.id, wallet=giver_wallet - amount)
+        await self.update_balance(user.id, ctx.guild.id, wallet=receiver_wallet + amount)
         await ctx.send(f"🍃 Gave {amount} to {user.mention}")
 
     @commands.hybrid_command(name="rob")
@@ -592,19 +621,22 @@ class Utility(commands.Cog):
     async def rob(self, ctx, user: discord.Member):
         if user.id == ctx.author.id:
             return await ctx.send("Can't rob yourself.", ephemeral=True)
-        target = await self.get_account(user.id, ctx.guild.id)
-        if target['wallet'] < 50:
+        target_acc = await self.get_account(user.id, ctx.guild.id)
+        target_wallet = target_acc['wallet'] if hasattr(target_acc, 'keys') else target_acc[0]
+        if target_wallet < 50:
             return await ctx.send("Not enough to rob.", ephemeral=True)
         if random.random() < 0.4:
-            stolen = random.randint(10, min(100, target['wallet']))
-            await self.update_balance(user.id, ctx.guild.id, wallet=target['wallet'] - stolen)
-            robber = await self.get_account(ctx.author.id, ctx.guild.id)
-            await self.update_balance(ctx.author.id, ctx.guild.id, wallet=robber['wallet'] + stolen)
+            stolen = random.randint(10, min(100, target_wallet))
+            await self.update_balance(user.id, ctx.guild.id, wallet=target_wallet - stolen)
+            robber_acc = await self.get_account(ctx.author.id, ctx.guild.id)
+            robber_wallet = robber_acc['wallet'] if hasattr(robber_acc, 'keys') else robber_acc[0]
+            await self.update_balance(ctx.author.id, ctx.guild.id, wallet=robber_wallet + stolen)
             await ctx.send(f"🍃 Robbed {stolen} from {user.mention}")
         else:
             fine = random.randint(20, 80)
-            robber = await self.get_account(ctx.author.id, ctx.guild.id)
-            await self.update_balance(ctx.author.id, ctx.guild.id, wallet=max(0, robber['wallet'] - fine))
+            robber_acc = await self.get_account(ctx.author.id, ctx.guild.id)
+            robber_wallet = robber_acc['wallet'] if hasattr(robber_acc, 'keys') else robber_acc[0]
+            await self.update_balance(ctx.author.id, ctx.guild.id, wallet=max(0, robber_wallet - fine))
             await ctx.send(f"🍃 Caught! Fined {fine}")
 
     # ========== TEST COMMAND ==========

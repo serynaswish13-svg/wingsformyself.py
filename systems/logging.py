@@ -1,4 +1,5 @@
 import discord
+from discord.ext import commands
 from systems.database import Database
 from config import Colors
 from datetime import datetime
@@ -12,8 +13,9 @@ class LoggingSystem:
         db = Database()
         config = await db.fetch("SELECT modlog_channel FROM guild_config WHERE guild_id=?", (guild_id,))
         await db.close()
-        if config and config[0]:
-            return self.bot.get_channel(config[0])
+        if config:
+            channel_id = config[0] if hasattr(config, '__getitem__') else config['modlog_channel']
+            return self.bot.get_channel(channel_id)
         return None
 
     async def _case_number(self, guild_id):
@@ -38,7 +40,9 @@ class LoggingSystem:
             "unban": Colors.SUCCESS,
             "timeout": Colors.INFO,
             "rmute": Colors.INFO,
-            "imute": Colors.INFO
+            "imute": Colors.INFO,
+            "channel_mute": Colors.WARNING,
+            "channel_unmute": Colors.SUCCESS
         }
         return colors.get(action.lower(), Colors.PRIMARY)
 
@@ -290,6 +294,108 @@ class LoggingSystem:
         await channel_obj.send(embed=embed)
 
 
+class Logging(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    @commands.group(name="log", invoke_without_command=True)
+    @commands.has_permissions(administrator=True)
+    async def log(self, ctx):
+        """Logging system commands - ,,log setup, ,,log channel, ,,log toggle"""
+        embed = discord.Embed(
+            title="🍃 Logging Commands",
+            description="```\n,,log setup          - Setup logging system\n,,log channel #channel - Set modlog channel\n,,log toggle <type>   - Toggle specific logs\n,,log status          - Show current logging status\n\nLog Types:\nmod, join, leave, voice, message, channel, role, error\n```",
+            color=Colors.PRIMARY,
+            timestamp=datetime.utcnow()
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @log.command(name="setup")
+    @commands.has_permissions(administrator=True)
+    async def log_setup(self, ctx, channel: discord.TextChannel = None):
+        """Setup the logging system - ,,log setup #channel"""
+        await ctx.defer(ephemeral=True)
+        
+        db = Database()
+        
+        if not channel:
+            # Create a new channel if none provided
+            overwrites = {
+                ctx.guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False),
+                ctx.guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True)
+            }
+            channel = await ctx.guild.create_text_channel(
+                name="mod-logs",
+                overwrites=overwrites,
+                topic="🍃 Moderation logs will appear here",
+                reason="Auto-created for logging system"
+            )
+            await ctx.send(f"✅ Created log channel: {channel.mention}", ephemeral=True)
+        
+        # Save to database
+        await db.execute("""
+            UPDATE guild_config SET modlog_channel = ? WHERE guild_id = ?
+        """, (channel.id, ctx.guild.id))
+        
+        await db.close()
+        
+        embed = discord.Embed(
+            title="🍃 Logging System Setup Complete",
+            description=f"**Log Channel:** {channel.mention}\n\nNow logging:\n• Moderation actions\n• Message edits/deletes\n• Voice activity\n• Join/leave events\n• Channel/role changes",
+            color=Colors.SUCCESS,
+            timestamp=datetime.utcnow()
+        )
+        
+        # Send test log
+        test_embed = discord.Embed(
+            title="Logging System Active",
+            description="```\n✅ Moderation logs will appear here\n```",
+            color=Colors.SUCCESS,
+            timestamp=datetime.utcnow()
+        )
+        await channel.send(embed=test_embed)
+        
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @log.command(name="channel")
+    @commands.has_permissions(administrator=True)
+    async def log_channel(self, ctx, channel: discord.TextChannel):
+        """Set the moderation log channel - ,,log channel #channel"""
+        db = Database()
+        await db.execute("""
+            UPDATE guild_config SET modlog_channel = ? WHERE guild_id = ?
+        """, (channel.id, ctx.guild.id))
+        await db.close()
+        
+        await ctx.send(f"🍃 Modlog channel set to {channel.mention}", ephemeral=True)
+
+    @log.command(name="status")
+    @commands.has_permissions(administrator=True)
+    async def log_status(self, ctx):
+        """Show current logging status"""
+        db = Database()
+        config = await db.fetch("SELECT modlog_channel FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
+        await db.close()
+        
+        if config and config['modlog_channel']:
+            channel = ctx.guild.get_channel(config['modlog_channel'])
+            channel_status = channel.mention if channel else "Channel not found"
+        else:
+            channel_status = "Not set"
+        
+        embed = discord.Embed(
+            title="🍃 Logging Status",
+            description=f"**Modlog Channel:** {channel_status}\n\n**Active Logs:**\n✅ Moderation Actions\n✅ Message Edits/Deletes\n✅ Voice Activity\n✅ Join/Leave\n✅ Channel/Role Changes",
+            color=Colors.PRIMARY,
+            timestamp=datetime.utcnow()
+        )
+        
+        if not config or not config['modlog_channel']:
+            embed.add_field(name="Setup", value="Run `,,log setup #channel` to enable logging", inline=False)
+        
+        await ctx.send(embed=embed, ephemeral=True)
+
+
 # Global logging instance to be set by the bot
 logging_system = None
 
@@ -297,3 +403,4 @@ async def setup(bot):
     global logging_system
     logging_system = LoggingSystem(bot)
     bot.logging = logging_system
+    await bot.add_cog(Logging(bot))

@@ -87,6 +87,192 @@ class Moderation(commands.Cog):
             return False
         return True
 
+    # ========== CHANNEL MUTE SYSTEM (Per-Channel) ==========
+    
+    async def add_channel_mute(self, channel, user, duration_seconds=None):
+        """Add channel-specific mute for a user"""
+        # Deny send_messages permission for this specific user in this channel
+        await channel.set_permissions(user, send_messages=False)
+        
+        # Store in database for tracking
+        db = Database()
+        release_at = None
+        if duration_seconds:
+            release_at = (datetime.utcnow() + timedelta(seconds=duration_seconds)).isoformat()
+        
+        await db.execute("""
+            INSERT OR REPLACE INTO channel_mutes (channel_id, user_id, release_at)
+            VALUES (?, ?, ?)
+        """, (channel.id, user.id, release_at))
+        await db.close()
+        
+        # Schedule auto-unmute if duration provided
+        if duration_seconds:
+            asyncio.create_task(self.auto_unmute_channel(channel, user, duration_seconds))
+
+    async def remove_channel_mute(self, channel, user):
+        """Remove channel-specific mute from a user"""
+        await channel.set_permissions(user, overwrite=None)
+        
+        db = Database()
+        await db.execute("DELETE FROM channel_mutes WHERE channel_id=? AND user_id=?", (channel.id, user.id))
+        await db.close()
+
+    async def auto_unmute_channel(self, channel, user, duration_seconds):
+        """Auto-unmute a user after duration"""
+        await asyncio.sleep(duration_seconds)
+        await self.remove_channel_mute(channel, user)
+
+    async def is_channel_muted(self, channel, user):
+        """Check if user is muted in a specific channel"""
+        db = Database()
+        row = await db.fetch("SELECT release_at FROM channel_mutes WHERE channel_id=? AND user_id=?", (channel.id, user.id))
+        await db.close()
+        
+        if not row:
+            return False
+        
+        # Check if expired
+        release_at = row['release_at'] if hasattr(row, 'keys') else row[0]
+        if release_at and datetime.fromisoformat(release_at) < datetime.utcnow():
+            await self.remove_channel_mute(channel, user)
+            return False
+        
+        return True
+
+    @commands.Cog.listener()
+    async def on_message_channel_mute_check(self, message):
+        """Prevent muted users from sending messages in muted channels"""
+        if message.author.bot or not message.guild:
+            return
+        
+        if await self.is_channel_muted(message.channel, message.author):
+            try:
+                await message.delete()
+                await message.channel.send(f"{message.author.mention} You are muted in this channel.", delete_after=5)
+            except:
+                pass
+
+    # ========== CHANNEL MUTE COMMANDS ==========
+    
+    @commands.hybrid_command(name="cmute")
+    @commands.has_permissions(manage_channels=True)
+    async def channel_mute(self, ctx, user: discord.Member, duration: str = None, *, reason: str = "No reason"):
+        """Mute a user in the current channel only (not globally)"""
+        channel = ctx.channel
+        
+        if not await self._check(ctx, user, "channel mute"):
+            return
+        
+        # Check if already muted
+        if await self.is_channel_muted(channel, user):
+            return await ctx.send(f"{user.mention} is already muted in {channel.mention}.", ephemeral=True)
+        
+        # Parse duration
+        secs = None
+        dur_str = "Permanent"
+        if duration:
+            secs = parse_duration(duration)
+            if secs:
+                dur_str = format_duration(secs)
+            else:
+                return await ctx.send("Invalid duration. Use: 30m, 1h, 2d", ephemeral=True)
+        
+        # Apply channel mute
+        await self.add_channel_mute(channel, user, secs)
+        
+        # Log to modlogs
+        db = Database()
+        await db.execute("""
+            INSERT INTO modlogs (guild_id, user_id, moderator_id, action, reason, duration)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (ctx.guild.id, user.id, ctx.author.id, "channel_mute", reason, dur_str))
+        await db.close()
+        
+        await ctx.send(f"🍃 Muted {user.mention} in {channel.mention}. Duration: {dur_str}. Reason: {reason}")
+
+    @commands.hybrid_command(name="cunmute")
+    @commands.has_permissions(manage_channels=True)
+    async def channel_unmute(self, ctx, user: discord.Member):
+        """Unmute a user in the current channel"""
+        channel = ctx.channel
+        
+        if not await self.is_channel_muted(channel, user):
+            return await ctx.send(f"{user.mention} is not muted in {channel.mention}.", ephemeral=True)
+        
+        await self.remove_channel_mute(channel, user)
+        
+        # Log to modlogs
+        db = Database()
+        await db.execute("""
+            INSERT INTO modlogs (guild_id, user_id, moderator_id, action, reason)
+            VALUES (?, ?, ?, ?, ?)
+        """, (ctx.guild.id, user.id, ctx.author.id, "channel_unmute", "No reason"))
+        await db.close()
+        
+        await ctx.send(f"🍃 Unmuted {user.mention} in {channel.mention}.")
+
+    @commands.hybrid_command(name="cmuteinfo")
+    @commands.has_permissions(manage_channels=True)
+    async def channel_mute_info(self, ctx, user: discord.Member = None):
+        """Check if a user is muted in the current channel"""
+        target = user or ctx.author
+        channel = ctx.channel
+        
+        if await self.is_channel_muted(channel, target):
+            db = Database()
+            row = await db.fetch("SELECT release_at FROM channel_mutes WHERE channel_id=? AND user_id=?", (channel.id, target.id))
+            await db.close()
+            
+            release_at = row['release_at'] if hasattr(row, 'keys') else row[0] if row else None
+            if release_at:
+                embed = discord.Embed(
+                    title="🔇 Channel Mute Status",
+                    description=f"{target.mention} is muted in {channel.mention} until {format_date(datetime.fromisoformat(release_at))}",
+                    color=Colors.WARNING
+                )
+            else:
+                embed = discord.Embed(
+                    title="🔇 Channel Mute Status",
+                    description=f"{target.mention} is **permanently muted** in {channel.mention}",
+                    color=Colors.WARNING
+                )
+            await ctx.send(embed=embed, ephemeral=True)
+        else:
+            await ctx.send(f"✅ {target.mention} is **not muted** in {channel.mention}.", ephemeral=True)
+
+    @commands.hybrid_command(name="cmutelist")
+    @commands.has_permissions(manage_channels=True)
+    async def channel_mute_list(self, ctx):
+        """List all users muted in the current channel"""
+        channel = ctx.channel
+        
+        db = Database()
+        rows = await db.fetchall("SELECT user_id, release_at FROM channel_mutes WHERE channel_id=?", (channel.id,))
+        await db.close()
+        
+        if not rows:
+            return await ctx.send(f"No users are muted in {channel.mention}.", ephemeral=True)
+        
+        muted_list = []
+        for row in rows:
+            user_id = row['user_id'] if hasattr(row, 'keys') else row[0]
+            release_at = row['release_at'] if hasattr(row, 'keys') else row[1] if len(row) > 1 else None
+            
+            user = ctx.guild.get_member(user_id)
+            if user:
+                if release_at:
+                    muted_list.append(f"• {user.mention} - until {format_date(datetime.fromisoformat(release_at))}")
+                else:
+                    muted_list.append(f"• {user.mention} - Permanent")
+        
+        embed = discord.Embed(
+            title=f"🔇 Muted Users in {channel.name}",
+            description="\n".join(muted_list) if muted_list else "No users muted",
+            color=Colors.WARNING
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
     # ========== JAIL SYSTEM ==========
     
     @commands.hybrid_command(name="modsetup")
@@ -305,7 +491,7 @@ class Moderation(commands.Cog):
         await db.close()
         await ctx.send(f"🍃 Jail role stripping: {'ON' if new else 'OFF'}. When ON, jailed users lose all roles.", ephemeral=True)
 
-    # ========== MUTE COMMANDS ==========
+    # ========== REACTION MUTE COMMANDS ==========
     
     @commands.hybrid_command(name="rmute")
     @commands.has_permissions(manage_roles=True)
@@ -349,6 +535,8 @@ class Moderation(commands.Cog):
         await user.remove_roles(role, reason=f"Unmuted by {ctx.author}")
         await ctx.send(f"🍃 Unmuted {user.mention}.")
 
+    # ========== IMAGE MUTE COMMANDS ==========
+    
     @commands.hybrid_command(name="imute")
     @commands.has_permissions(manage_roles=True)
     async def imute(self, ctx, user: discord.Member, *, reason: str = "No reason"):

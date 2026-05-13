@@ -103,7 +103,7 @@ class WingsForMyself(commands.Bot):
             "cogs.welcome",
             "cogs.booster",
             "cogs.auto",
-            "cogs.auto"
+            "cogs.amd",
         ]
 
         # Load cogs

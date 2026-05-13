@@ -528,7 +528,7 @@ class Database:
                 webhook_avatar TEXT
             );
 
-            -- ========== BOOSTER SYSTEM ==========
+                        -- ========== BOOSTER SYSTEM ==========
             CREATE TABLE IF NOT EXISTS booster_config (
                 guild_id INTEGER PRIMARY KEY,
                 enabled INTEGER DEFAULT 0,
@@ -548,32 +548,22 @@ class Database:
                 role_name TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-            """
-            await conn.executescript(schema)
-            await conn.commit()
 
-    async def execute(self, query, params=None):
-        async with self._lock:
-            conn = await self.get_connection()
-            cursor = await conn.execute(query, params or ())
-            await conn.commit()
-            return cursor
+            -- ========== CHANNEL MUTES (Per-Channel) ==========
+            CREATE TABLE IF NOT EXISTS channel_mutes (
+                channel_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                release_at TIMESTAMP,
+                PRIMARY KEY (channel_id, user_id)
+            );
 
-    async def fetch(self, query, params=None):
-        async with self._lock:
-            conn = await self.get_connection()
-            cursor = await conn.execute(query, params or ())
-            return await cursor.fetchone()
-
-    async def fetchall(self, query, params=None):
-        async with self._lock:
-            conn = await self.get_connection()
-            cursor = await conn.execute(query, params or ())
-            return await cursor.fetchall()
-
-    async def close(self):
-        async with self._lock:
-            if self._connection:
-                await self._connection.close()
-                self._connection = None
-                Database._instance = None
+            -- ========== AUTOMOD WHITELIST/BLACKLIST ==========
+            CREATE TABLE IF NOT EXISTS automod_whitelist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                target_type TEXT NOT NULL,
+                added_by INTEGER NOT NULL,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(guild_id, target_id, target_type)
+            );
