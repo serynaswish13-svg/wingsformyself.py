@@ -567,3 +567,6 @@ class Database:
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(guild_id, target_id, target_type)
             );
+                        """
+            await conn.executescript(schema)
+            await conn.commit()
