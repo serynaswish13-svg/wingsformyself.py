@@ -208,7 +208,7 @@ def home_page():
 def commands_page():
     cats = {
         "Moderation": [("ban @user","Ban"),("unban <id>","Unban"),("kick @user","Kick"),("timeout @user 1h","Timeout"),("jail @user","Jail"),("warn @user","Warn"),("purge 10","Purge"),("lock/unlock","Lock channel"),("modsetup","Auto‑setup")],
-        "Voice": [("vc","Show VC commands"),("vc setup","Setup VC system"),("vc create","Create VC"),("vc lock/unlock","Lock/Unlock"),("vc rename","Rename"),("vc limit","Set limit")],
+        "Voiceh": [("vc","Show VC commands"),("vc setup","Setup VC system"),("vc create","Create VC"),("vc lock/unlock","Lock/Unlock"),("vc rename","Rename"),("vc limit","Set limit")],
         "Economy": [("bal","Balance"),("daily","Daily"),("work","Work"),("deposit/withdraw","Bank"),("give","Give coins"),("rob","Rob")],
         "Leveling": [("rank","Rank"),("lb","Leaderboard"),("lc","Level config")],
         "Music": [("play","Play from YouTube/SoundCloud"),("stop","Stop music"),("pause","Pause"),("resume","Resume"),("skip","Skip"),("queue","Show queue"),("np","Now playing"),("loop","Toggle loop"),("volume","Set volume")],
