@@ -44,6 +44,127 @@ class WingsForMyself(commands.Bot):
         except:
             return ",,"
 
+    # ========== GLOBAL PERMISSION CHECK ==========
+    async def can_run(self, ctx):
+        """
+        Global permission check for ALL commands.
+        Runs automatically before every command.
+        Checks fake permissions first, then native Discord permissions.
+        """
+        from utils.checks import is_owner, has_fake_permission
+        
+        # Bot owner always has permission
+        if await is_owner(ctx):
+            return True
+        
+        cmd_name = ctx.command.name if ctx.command else ""
+        
+        # Map command names to (fake_permission, native_permission)
+        perm_map = {
+            # Moderation
+            'ban': ('ban', 'ban_members'),
+            'kick': ('kick', 'kick_members'),
+            'timeout': ('timeout', 'moderate_members'),
+            'warn': ('warn', 'manage_messages'),
+            'purge': ('purge', 'manage_messages'),
+            'lock': ('lock', 'manage_channels'),
+            'unlock': ('unlock', 'manage_channels'),
+            'slowmode': ('slowmode', 'manage_channels'),
+            
+            # Jail
+            'jail': ('jail', 'manage_roles'),
+            'unjail': ('unjail', 'manage_roles'),
+            'jailtoggle': ('jailtoggle', 'administrator'),
+            
+            # Mutes
+            'rmute': ('rmute', 'manage_roles'),
+            'unrmute': ('unrmute', 'manage_roles'),
+            'imute': ('imute', 'manage_roles'),
+            'unimute': ('unimute', 'manage_roles'),
+            
+            # Channel Mutes
+            'cmute': ('cmute', 'manage_channels'),
+            'cunmute': ('cunmute', 'manage_channels'),
+            'cmuteinfo': ('cmuteinfo', 'manage_channels'),
+            'cmutelist': ('cmutelist', 'manage_channels'),
+            
+            # Voice Commands
+            'vcsetup': ('vc_admin', 'administrator'),
+            'vclock': ('vc_lock', 'manage_channels'),
+            'vcunlock': ('vc_lock', 'manage_channels'),
+            'vcname': ('vc_naming', 'manage_channels'),
+            'vclimit': ('vc_limit', 'manage_channels'),
+            'vckick': ('vc_kick', 'move_members'),
+            'vcmute': ('vc_mute', 'mute_members'),
+            'vcunmute': ('vc_mute', 'mute_members'),
+            'vcdeafen': ('vc_deafen', 'deafen_members'),
+            'vcundeafen': ('vc_deafen', 'deafen_members'),
+            'vcmove': ('vc_move', 'move_members'),
+            'vctransfer': ('vc_transfer', 'move_members'),
+            'vccreate': ('vc_create', 'manage_channels'),
+            'vcadmin': ('vc_admin', 'administrator'),
+            
+            # Giveaway Commands
+            'giveaway': ('create_giveaway', 'administrator'),
+            'endgiveaway': ('end_giveaway', 'administrator'),
+            'reroll': ('reroll_giveaway', 'administrator'),
+            
+            # Utility (limited permissions)
+            'purge': ('purge_access', 'manage_messages'),
+            'clearsnipe': ('purge_access', 'manage_messages'),
+            
+            # Form Management
+            'form': ('manage_forms', 'administrator'),
+            
+            # Auto Responders
+            'autoresponder': ('manage_autoresponders', 'manage_messages'),
+            
+            # Sticky Messages
+            'sticky': ('manage_stickies', 'manage_messages'),
+            
+            # Webhooks
+            'webhook': ('admin_webhooks', 'manage_webhooks'),
+            'whcreate': ('admin_webhooks', 'manage_webhooks'),
+            'whsend': ('admin_webhooks', 'manage_webhooks'),
+            'whlist': ('admin_webhooks', 'manage_webhooks'),
+            
+            # Vanity
+            'vanity': ('manage_vanity', 'administrator'),
+            
+            # Scheduled Messages
+            'schedule': ('manage_scheduled', 'administrator'),
+            
+            # Logging
+            'log': ('manage_logs', 'administrator'),
+            
+            # Settings
+            'settings': ('manage_settings', 'administrator'),
+            
+            # Leveling
+            'lc': ('manage_leveling', 'administrator'),
+            
+            # Economy
+            'economy': ('manage_economy', 'administrator'),
+        }
+        
+        if cmd_name in perm_map:
+            fake_perm, native_perm = perm_map[cmd_name]
+            
+            # Check fake permission first
+            if await has_fake_permission(self, ctx.author, ctx.guild, fake_perm):
+                return True
+            
+            # Fall back to native Discord permission
+            if native_perm and getattr(ctx.author.guild_permissions, native_perm, False):
+                return True
+            
+            # No permission - deny
+            await ctx.send(f"[ ! ] You don't have permission to use `{cmd_name}`.", ephemeral=True, delete_after=5)
+            return False
+        
+        # Commands not in map are allowed (like help, ping, etc.)
+        return True
+
     async def setup_health_server(self):
         """Silent health server to keep bot awake on Render"""
         try:
