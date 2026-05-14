@@ -45,7 +45,7 @@ class WingsForMyself(commands.Bot):
             return ",,"
 
     # ========== GLOBAL PERMISSION CHECK ==========
-    async def can_run(self, ctx):
+    async def can_run(self, ctx, call_once=False):
         """
         Global permission check for ALL commands.
         Runs automatically before every command.
@@ -97,54 +97,15 @@ class WingsForMyself(commands.Bot):
             'vckick': ('vc_kick', 'move_members'),
             'vcmute': ('vc_mute', 'mute_members'),
             'vcunmute': ('vc_mute', 'mute_members'),
-            'vcdeafen': ('vc_deafen', 'deafen_members'),
-            'vcundeafen': ('vc_deafen', 'deafen_members'),
-            'vcmove': ('vc_move', 'move_members'),
             'vctransfer': ('vc_transfer', 'move_members'),
             'vccreate': ('vc_create', 'manage_channels'),
             'vcadmin': ('vc_admin', 'administrator'),
             
             # Giveaway Commands
             'giveaway': ('create_giveaway', 'administrator'),
-            'endgiveaway': ('end_giveaway', 'administrator'),
-            'reroll': ('reroll_giveaway', 'administrator'),
             
-            # Utility (limited permissions)
-            'purge': ('purge_access', 'manage_messages'),
-            'clearsnipe': ('purge_access', 'manage_messages'),
-            
-            # Form Management
-            'form': ('manage_forms', 'administrator'),
-            
-            # Auto Responders
-            'autoresponder': ('manage_autoresponders', 'manage_messages'),
-            
-            # Sticky Messages
-            'sticky': ('manage_stickies', 'manage_messages'),
-            
-            # Webhooks
-            'webhook': ('admin_webhooks', 'manage_webhooks'),
-            'whcreate': ('admin_webhooks', 'manage_webhooks'),
-            'whsend': ('admin_webhooks', 'manage_webhooks'),
-            'whlist': ('admin_webhooks', 'manage_webhooks'),
-            
-            # Vanity
-            'vanity': ('manage_vanity', 'administrator'),
-            
-            # Scheduled Messages
+            # Auto Commands
             'schedule': ('manage_scheduled', 'administrator'),
-            
-            # Logging
-            'log': ('manage_logs', 'administrator'),
-            
-            # Settings
-            'settings': ('manage_settings', 'administrator'),
-            
-            # Leveling
-            'lc': ('manage_leveling', 'administrator'),
-            
-            # Economy
-            'economy': ('manage_economy', 'administrator'),
         }
         
         if cmd_name in perm_map:

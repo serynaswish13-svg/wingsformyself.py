@@ -5,6 +5,7 @@ from datetime import datetime
 import asyncio
 import re
 import yt_dlp as youtube_dl
+import os
 
 # FFmpeg options - silent
 FFMPEG_OPTIONS = {
@@ -12,7 +13,7 @@ FFMPEG_OPTIONS = {
     'options': '-vn -bufsize 64k -loglevel quiet'
 }
 
-# Updated yt-dlp options to avoid YouTube blocking
+# Updated yt-dlp options with multiple fallbacks
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
@@ -23,21 +24,21 @@ YDL_OPTIONS = {
     'geo_bypass': True,
     'extractor_args': {
         'youtube': {
-            'player_client': ['android', 'ios'],
+            'player_client': ['android', 'ios', 'web_safari', 'tv'],
             'skip': ['hls', 'dash'],
         }
     },
-    'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
+    'user_agent': 'Mozilla/5.0 (Linux; Android 13; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36'
 }
 
 
 class MusicControls(View):
     """Persistent music controls - symbols only, no emojis"""
     def __init__(self, ctx, player):
-        super().__init__(timeout=None)  # No timeout - persistent
+        super().__init__(timeout=None)
         self.ctx = ctx
         self.player = player
-        self.message = None  # Store the message to update later
+        self.message = None
 
     async def interaction_check(self, interaction):
         if interaction.user != self.ctx.author:
@@ -185,13 +186,55 @@ class Music(commands.Cog):
         self.players = {}
 
     async def get_audio(self, query):
-        """Extract audio from YouTube"""
+        """Extract audio from YouTube with multiple fallback methods"""
+        
+        # Try direct URL first if it's a YouTube link
+        if 'youtube.com/watch' in query or 'youtu.be/' in query:
+            # Extract video ID for direct formats
+            video_id = None
+            if 'v=' in query:
+                video_id = query.split('v=')[1].split('&')[0]
+            elif 'youtu.be/' in query:
+                video_id = query.split('youtu.be/')[1].split('?')[0]
+            
+            if video_id:
+                # Try different format URLs
+                formats_to_try = [
+                    f"https://youtu.be/{video_id}",
+                    f"https://www.youtube.com/watch?v={video_id}",
+                    query
+                ]
+                
+                for url in formats_to_try:
+                    with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
+                        try:
+                            info = ydl.extract_info(url, download=False)
+                            if info:
+                                title = info.get('title', 'Unknown')
+                                audio_url = info.get('url')
+                                
+                                if not audio_url and 'formats' in info:
+                                    for f in info['formats']:
+                                        if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
+                                            audio_url = f['url']
+                                            break
+                                
+                                if audio_url:
+                                    print(f"Found audio: {title}")
+                                    return title, audio_url
+                        except Exception as e:
+                            print(f"Format {url} failed: {e}")
+                            continue
+        
+        # Regular search/URL extraction
         with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
             try:
                 if re.match(r'^https?://', query):
                     info = ydl.extract_info(query, download=False)
                 else:
-                    info = ydl.extract_info(f"ytsearch:{query}", download=False)
+                    # Add "song" to search query for better results
+                    search_query = f"ytsearch:{query} song"
+                    info = ydl.extract_info(search_query, download=False)
                     if info and 'entries' in info and info['entries']:
                         info = info['entries'][0]
                     else:
@@ -201,12 +244,24 @@ class Music(commands.Cog):
                 url = info.get('url')
                 
                 if not url and 'formats' in info:
+                    # Find best audio-only format
                     for f in info['formats']:
-                        if f.get('acodec') != 'none':
+                        if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
                             url = f['url']
                             break
+                    # Fallback to any audio format
+                    if not url:
+                        for f in info['formats']:
+                            if f.get('acodec') != 'none':
+                                url = f['url']
+                                break
                 
-                return title, url
+                if url:
+                    print(f"Found audio: {title}")
+                    return title, url
+                
+                return None, None
+                
             except Exception as e:
                 print(f"Extract error: {e}")
                 return None, None
@@ -218,7 +273,7 @@ class Music(commands.Cog):
         if not query:
             embed = discord.Embed(
                 title="[ PLAY MUSIC ]",
-                description="```\n,,play <song name> - Play from YouTube\n,,play <URL>        - Play from link\n\nExamples:\n,,play Never Gonna Give You Up\n,,play https://youtube.com/watch?v=dQw4w9WgXcQ\n```",
+                description="```\n,,play <song name> - Play from YouTube\n,,play <URL>        - Play from link\n\nExamples:\n,,play Deftones Sextape\n,,play https://youtube.com/watch?v=...\n```",
                 color=0x2d8a4e
             )
             return await ctx.send(embed=embed, ephemeral=True, delete_after=15)
@@ -240,7 +295,7 @@ class Music(commands.Cog):
         title, url = await self.get_audio(query)
         
         if not title or not url:
-            await searching.edit(content=f"[ NOT FOUND ] No results for: {query}")
+            await searching.edit(content=f"[ NOT FOUND ] Could not find: {query}\nTry using a direct YouTube link or different search terms.")
             return
         
         player = self.players.get(ctx.guild.id)

@@ -62,7 +62,7 @@ class Moderation(commands.Cog):
             await asyncio.sleep(30)
 
     @commands.Cog.listener()
-    async core snipe_delete(self, message):
+    async def on_message_delete(self, message):
         """Store deleted messages for snipe command"""
         if message.author.bot or not message.guild:
             return
@@ -175,7 +175,6 @@ class Moderation(commands.Cog):
     @commands.hybrid_command(name="cmute")
     async def channel_mute(self, ctx, user: discord.Member, duration: str = None, *, reason: str = "No reason"):
         """Mute a user in the current channel only"""
-        # Check permission (fake 'cmute' or native manage_channels)
         if not await self.check_permission(ctx, 'cmute', 'manage_channels'):
             return await ctx.send("[ ! ] You don't have permission to mute users in this channel.", ephemeral=True)
         
