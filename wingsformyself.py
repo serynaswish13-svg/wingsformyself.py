@@ -46,11 +46,7 @@ class WingsForMyself(commands.Bot):
 
     # ========== GLOBAL PERMISSION CHECK ==========
     async def can_run(self, ctx, call_once=False):
-        """
-        Global permission check for ALL commands.
-        Runs automatically before every command.
-        Checks fake permissions first, then native Discord permissions.
-        """
+        """Global permission check for ALL commands"""
         from utils.checks import is_owner, has_fake_permission
         
         # Bot owner always has permission
@@ -58,6 +54,9 @@ class WingsForMyself(commands.Bot):
             return True
         
         cmd_name = ctx.command.name if ctx.command else ""
+        
+        # Get the full command path (for subcommands like "giveaway create")
+        full_cmd = ctx.command.qualified_name if ctx.command else ""
         
         # Map command names to (fake_permission, native_permission)
         perm_map = {
@@ -95,36 +94,41 @@ class WingsForMyself(commands.Bot):
             'vcname': ('vc_naming', 'manage_channels'),
             'vclimit': ('vc_limit', 'manage_channels'),
             'vckick': ('vc_kick', 'move_members'),
-            'vcmute': ('vc_mute', 'mute_members'),
-            'vcunmute': ('vc_mute', 'mute_members'),
             'vctransfer': ('vc_transfer', 'move_members'),
-            'vccreate': ('vc_create', 'manage_channels'),
-            'vcadmin': ('vc_admin', 'administrator'),
             
-            # Giveaway Commands
+            # Giveaway Commands (group and subcommands)
             'giveaway': ('create_giveaway', 'administrator'),
+            'gw': ('create_giveaway', 'administrator'),
             
             # Auto Commands
             'schedule': ('manage_scheduled', 'administrator'),
+            'sched': ('manage_scheduled', 'administrator'),
+            
+            # Settings
+            'settings': ('manage_settings', 'administrator'),
+            'config': ('manage_settings', 'administrator'),
         }
         
+        # Check if this command or its parent needs permission
         if cmd_name in perm_map:
             fake_perm, native_perm = perm_map[cmd_name]
-            
-            # Check fake permission first
-            if await has_fake_permission(self, ctx.author, ctx.guild, fake_perm):
-                return True
-            
-            # Fall back to native Discord permission
-            if native_perm and getattr(ctx.author.guild_permissions, native_perm, False):
-                return True
-            
-            # No permission - deny
-            await ctx.send(f"[ ! ] You don't have permission to use `{cmd_name}`.", ephemeral=True, delete_after=5)
-            return False
+        elif ctx.command and ctx.command.parent and ctx.command.parent.name in perm_map:
+            fake_perm, native_perm = perm_map[ctx.command.parent.name]
+        else:
+            # Command not in map - allow it
+            return True
         
-        # Commands not in map are allowed (like help, ping, etc.)
-        return True
+        # Check fake permission first
+        if await has_fake_permission(self, ctx.author, ctx.guild, fake_perm):
+            return True
+        
+        # Fall back to native Discord permission
+        if native_perm and getattr(ctx.author.guild_permissions, native_perm, False):
+            return True
+        
+        # No permission - deny
+        await ctx.send(f"[ ! ] You don't have permission to use `{cmd_name}`.", ephemeral=True, delete_after=5)
+        return False
 
     async def setup_health_server(self):
         """Silent health server to keep bot awake on Render"""
@@ -143,7 +147,7 @@ class WingsForMyself(commands.Bot):
             site = web.TCPSite(runner, '0.0.0.0', 8080)
             await site.start()
         except Exception as e:
-            pass  # Silent fail - not critical
+            pass
 
     async def setup_hook(self):
         """Load all cogs and setup the bot"""
@@ -186,6 +190,7 @@ class WingsForMyself(commands.Bot):
             "cogs.booster",
             "cogs.auto",
             "cogs.amd",
+            "cogs.giveaway",
         ]
 
         # Load cogs

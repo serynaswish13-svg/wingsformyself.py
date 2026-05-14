@@ -1,6 +1,39 @@
 @"
-.env
-*.db
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.env
+.venv
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Cookies (IMPORTANT - keeps your login safe!)
+cookies.txt
+*.txt
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Local development
+.DS_Store
+Thumbs.db
+
+# Bot specific
+bot.session
+config.local.py
 "@ | Out-File -FilePath .gitignore -Encoding UTF8

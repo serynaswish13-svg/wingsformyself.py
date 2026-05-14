@@ -1,402 +1,219 @@
 import discord
-from discord.ext import commands, tasks
-from discord.ui import View, Button, Modal, TextInput
+from discord.ext import commands
+from discord.ui import Modal, TextInput, View, Button
 from systems.database import Database
 from config import Colors
 from datetime import datetime, timedelta
 import asyncio
-import random
 import re
 import json
 
-# ========== GIVEAWAY VIEWS ==========
-class GiveawayEnterView(View):
-    def __init__(self, giveaway_id, message_id, entry_role_id=None):
-        super().__init__(timeout=None)
-        self.giveaway_id = giveaway_id
-        self.message_id = message_id
-        self.entry_role_id = entry_role_id
-    
-    @discord.ui.button(label="🎉 Enter Giveaway", style=discord.ButtonStyle.green)
-    async def enter_button(self, interaction, button):
-        db = Database()
-        
-        giveaway = await db.fetch("SELECT * FROM giveaways WHERE id=? AND active=1", (self.giveaway_id,))
-        if not giveaway:
-            await db.close()
-            return await interaction.response.send_message("This giveaway has ended.", ephemeral=True)
-        
-        if self.entry_role_id:
-            role = interaction.guild.get_role(self.entry_role_id)
-            if role and role not in interaction.user.roles:
-                await db.close()
-                return await interaction.response.send_message(f"You need the {role.mention} role to enter!", ephemeral=True)
-        
-        existing = await db.fetch("SELECT 1 FROM giveaway_entries WHERE giveaway_id=? AND user_id=?", (self.giveaway_id, interaction.user.id))
-        if existing:
-            await db.close()
-            return await interaction.response.send_message("You already entered this giveaway!", ephemeral=True)
-        
-        await db.execute("INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (?,?)", (self.giveaway_id, interaction.user.id))
-        await db.close()
-        
-        await self.update_entry_count(interaction)
-        await interaction.response.send_message("🎉 You entered the giveaway! Good luck!", ephemeral=True)
-    
-    async def update_entry_count(self, interaction):
-        db = Database()
-        count = await db.fetch("SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id=?", (self.giveaway_id,))
-        await db.close()
-        
-        channel = interaction.guild.get_channel(interaction.channel_id)
-        if channel:
+# ========== SCHEDULED MESSAGES COG ==========
+class ScheduledMessages(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.scheduler_task = bot.loop.create_task(self.run_scheduler())
+
+    def cog_unload(self):
+        self.scheduler_task.cancel()
+
+    async def run_scheduler(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
             try:
-                msg = await channel.fetch_message(self.message_id)
-                if msg.embeds:
-                    embed = msg.embeds[0]
-                    new_embed = discord.Embed(
-                        title=embed.title,
-                        description=embed.description,
-                        color=embed.color,
-                        timestamp=embed.timestamp
-                    )
-                    for field in embed.fields:
-                        if field.name == "📊 Entries":
-                            new_embed.add_field(name="📊 Entries", value=str(count[0] if count else 0), inline=True)
+                db = Database()
+                now = datetime.utcnow()
+                
+                # Get all active schedules
+                schedules = await db.fetchall("SELECT * FROM scheduled_messages WHERE active=1")
+                
+                for schedule in schedules:
+                    # Parse schedule data
+                    if hasattr(schedule, 'keys'):
+                        sched = schedule
+                    else:
+                        sched = {
+                            'id': schedule[0], 'guild_id': schedule[1], 'channel_id': schedule[2],
+                            'time': schedule[3], 'content': schedule[4], 'days': schedule[5],
+                            'is_embed': schedule[6], 'active': schedule[7], 'last_run': schedule[8],
+                            'interval_type': schedule[9] if len(schedule) > 9 else 'daily',
+                            'interval_value': schedule[10] if len(schedule) > 10 else 1
+                        }
+                    
+                    # Check if schedule should run
+                    should_run = False
+                    
+                    # Check by interval type
+                    if sched.get('interval_type') == 'hourly':
+                        # Run every X hours
+                        hours = sched.get('interval_value', 1)
+                        if sched.get('last_run'):
+                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                            hours_since = (now - last_run).total_seconds() / 3600
+                            if hours_since >= hours:
+                                should_run = True
                         else:
-                            new_embed.add_field(name=field.name, value=field.value, inline=field.inline)
-                    await msg.edit(embed=new_embed)
-            except:
-                pass
-
-
-class GiveawayCreateModal(Modal, title="Create Giveaway"):
-    prize = TextInput(label="Prize", placeholder="What are you giving away?", required=True, max_length=100)
-    duration = TextInput(label="Duration", placeholder="1h, 2d, 30m", required=True)
-    winners = TextInput(label="Number of Winners", placeholder="1", required=True, default="1")
-    required_role = TextInput(label="Required Role ID (optional)", placeholder="Role ID or leave empty", required=False)
-    
-    async def on_submit(self, interaction):
-        duration_seconds = self.parse_duration(self.duration.value)
-        if not duration_seconds:
-            return await interaction.response.send_message("Invalid duration. Use: 30m, 1h, 2d", ephemeral=True)
-        
-        try:
-            winners_count = int(self.winners.value)
-            if winners_count < 1 or winners_count > 25:
-                return await interaction.response.send_message("Winners must be 1-25.", ephemeral=True)
-        except:
-            return await interaction.response.send_message("Invalid winners count.", ephemeral=True)
-        
-        role_id = None
-        if self.required_role.value:
-            try:
-                role_id = int(self.required_role.value)
-                role = interaction.guild.get_role(role_id)
-                if not role:
-                    return await interaction.response.send_message("Invalid role ID.", ephemeral=True)
-            except:
-                return await interaction.response.send_message("Invalid role ID.", ephemeral=True)
-        
-        end_time = datetime.utcnow() + timedelta(seconds=duration_seconds)
-        
-        db = Database()
-        cursor = await db.execute("""
-            INSERT INTO giveaways (guild_id, channel_id, prize, winners_count, required_role_id, ends_at, active, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-        """, (interaction.guild.id, interaction.channel.id, self.prize.value, winners_count, role_id, end_time.isoformat(), interaction.user.id))
-        
-        giveaway_id = cursor.lastrowid
-        await db.close()
-        
-        embed = discord.Embed(
-            title=f"🎉 Giveaway: {self.prize.value} 🎉",
-            description=f"Click the button below to enter!\n\n**Ends:** <t:{int(end_time.timestamp())}:R>\n**Winners:** {winners_count}",
-            color=Colors.SUCCESS,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="📊 Entries", value="0", inline=True)
-        embed.add_field(name="👑 Hosted by", value=interaction.user.mention, inline=True)
-        if role_id:
-            embed.add_field(name="🔒 Required Role", value=f"<@&{role_id}>", inline=True)
-        
-        view = GiveawayEnterView(giveaway_id, None, role_id)
-        msg = await interaction.channel.send(embed=embed, view=view)
-        
-        db = Database()
-        await db.execute("UPDATE giveaways SET message_id=? WHERE id=?", (msg.id, giveaway_id))
-        await db.close()
-        
-        view.message_id = msg.id
-        
-        await interaction.response.send_message(f"🎉 Giveaway created! Ends {self.duration.value} from now.", ephemeral=True)
-    
-    def parse_duration(self, duration_str):
-        match = re.match(r"(\d+)([smhd])", duration_str.lower())
-        if not match:
-            return None
-        amount, unit = int(match[1]), match[2]
-        if unit == 's': return amount
-        if unit == 'm': return amount * 60
-        if unit == 'h': return amount * 3600
-        if unit == 'd': return amount * 86400
-        return None
+                            should_run = True
+                    
+                    elif sched.get('interval_type') == 'daily':
+                        # Run at specific time each day
+                        current_time = now.strftime("%H:%M")
+                        if current_time == sched['time']:
+                            # Check if already ran today
+                            if sched.get('last_run'):
+                                last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                                if last_run.date() != now.date():
+                                    should_run = True
+                            else:
+                                should_run = True
+                    
+                    elif sched.get('interval_type') == 'weekly':
+                        # Run on specific days at specific time
+                        current_time = now.strftime("%H:%M")
+                        current_day = now.strftime("%A").lower()
+                        if current_time == sched['time']:
+                            days = sched['days'].split(',') if sched['days'] else []
+                            if current_day in days:
+                                if sched.get('last_run'):
+                                    last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                                    if last_run.date() != now.date():
+                                        should_run = True
+                                else:
+                                    should_run = True
+                    
+                    elif sched.get('interval_type') == 'minutes':
+                        # Run every X minutes
+                        minutes = sched.get('interval_value', 5)
+                        if sched.get('last_run'):
+                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                            minutes_since = (now - last_run).total_seconds() / 60
+                            if minutes_since >= minutes:
+                                should_run = True
+                        else:
+                            should_run = True
+                    
+                    # Send message if should run
+                    if should_run:
+                        guild = self.bot.get_guild(sched['guild_id'])
+                        if guild:
+                            channel = guild.get_channel(sched['channel_id'])
+                            if channel:
+                                # Replace placeholders
+                                content = sched['content']
+                                content = content.replace("{server}", guild.name)
+                                content = content.replace("{membercount}", str(guild.member_count))
+                                content = content.replace("{time}", now.strftime("%I:%M %p"))
+                                content = content.replace("{date}", now.strftime("%B %d, %Y"))
+                                
+                                # Send as embed or normal message
+                                if sched['is_embed']:
+                                    try:
+                                        data = json.loads(content)
+                                        embed = discord.Embed.from_dict(data)
+                                        await channel.send(embed=embed)
+                                    except:
+                                        await channel.send(content)
+                                else:
+                                    await channel.send(content)
+                                
+                                # Update last run time
+                                await db.execute("UPDATE scheduled_messages SET last_run=? WHERE id=?", (now.isoformat(), sched['id']))
+                
+                await db.close()
+            except Exception as e:
+                print(f"Scheduler error: {e}")
+            
+            await asyncio.sleep(30)  # Check every 30 seconds
 
 
 # ========== MAIN AUTO COG ==========
 class Auto(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.bot.loop.create_task(self.end_expired_giveaways())
-
-    async def end_expired_giveaways(self):
-        await self.bot.wait_until_ready()
-        while not self.bot.is_closed():
-            try:
-                db = Database()
-                now = datetime.utcnow().isoformat()
-                expired = await db.fetchall("SELECT * FROM giveaways WHERE active=1 AND ends_at <= ?", (now,))
-                
-                for giveaway in expired:
-                    entries = await db.fetchall("SELECT user_id FROM giveaway_entries WHERE giveaway_id=?", (giveaway[0],))
-                    
-                    if entries:
-                        winners = random.sample([e[0] for e in entries], min(giveaway[5], len(entries)))
-                        winner_mentions = [f"<@{w}>" for w in winners]
-                        
-                        guild = self.bot.get_guild(giveaway[1])
-                        if guild:
-                            channel = guild.get_channel(giveaway[2])
-                            if channel:
-                                try:
-                                    msg = await channel.fetch_message(giveaway[3])
-                                    embed = discord.Embed(
-                                        title=f"🏆 Giveaway Ended! 🏆",
-                                        description=f"**Prize:** {giveaway[4]}\n**Winners:** {', '.join(winner_mentions)}",
-                                        color=Colors.SUCCESS,
-                                        timestamp=datetime.utcnow()
-                                    )
-                                    await msg.edit(embed=embed, view=None)
-                                    await channel.send(content=" ".join(winner_mentions), embed=embed)
-                                except:
-                                    pass
-                    
-                    await db.execute("UPDATE giveaways SET active=0, ended_at=? WHERE id=?", (datetime.utcnow().isoformat(), giveaway[0]))
-                
-                await db.close()
-            except Exception as e:
-                print(f"Giveaway end task error: {e}")
-            await asyncio.sleep(60)
-
-    # ========== GIVEAWAY COMMANDS ==========
-    @commands.group(name="giveaway", aliases=["gw"])
-    @commands.has_permissions(administrator=True)
-    async def giveaway_group(self, ctx):
-        """Giveaway commands"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(title="🍃 Giveaway Commands", color=Colors.SUCCESS)
-            embed.description = (
-                "```\n,,giveaway create - Create a new giveaway\n"
-                ",,giveaway end <message_id> - End a giveaway early\n"
-                ",,giveaway reroll <message_id> - Reroll winners\n"
-                ",,giveaway list - List active giveaways\n```"
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-
-    @giveaway_group.command(name="create")
-    async def gw_create(self, ctx):
-        """Create a giveaway"""
-        modal = GiveawayCreateModal()
-        await ctx.send_modal(modal)
-
-    @giveaway_group.command(name="end")
-    async def gw_end(self, ctx, message_id: int):
-        """End a giveaway early"""
-        db = Database()
-        giveaway = await db.fetch("SELECT * FROM giveaways WHERE message_id=? AND guild_id=? AND active=1", (message_id, ctx.guild.id))
-        
-        if not giveaway:
-            await db.close()
-            return await ctx.send("Giveaway not found or already ended.", ephemeral=True)
-        
-        entries = await db.fetchall("SELECT user_id FROM giveaway_entries WHERE giveaway_id=?", (giveaway[0],))
-        
-        if not entries:
-            await db.execute("UPDATE giveaways SET active=0 WHERE id=?", (giveaway[0],))
-            await db.close()
-            return await ctx.send("No one entered the giveaway.", ephemeral=True)
-        
-        winners = random.sample([e[0] for e in entries], min(giveaway[5], len(entries)))
-        winner_mentions = [f"<@{w}>" for w in winners]
-        
-        channel = ctx.guild.get_channel(giveaway[2])
-        if channel:
-            try:
-                msg = await channel.fetch_message(message_id)
-                embed = discord.Embed(
-                    title=f"🏆 Giveaway Ended! 🏆",
-                    description=f"**Prize:** {giveaway[4]}\n**Winners:** {', '.join(winner_mentions)}",
-                    color=Colors.SUCCESS,
-                    timestamp=datetime.utcnow()
-                )
-                await msg.edit(embed=embed, view=None)
-                await channel.send(content=" ".join(winner_mentions), embed=embed)
-            except:
-                pass
-        
-        await db.execute("UPDATE giveaways SET active=0, ended_at=? WHERE id=?", (datetime.utcnow().isoformat(), giveaway[0]))
-        await db.close()
-        
-        await ctx.send(f"Giveaway ended! Winners: {', '.join(winner_mentions)}", ephemeral=True)
-
-    @giveaway_group.command(name="reroll")
-    async def gw_reroll(self, ctx, message_id: int):
-        """Reroll giveaway winners"""
-        db = Database()
-        giveaway = await db.fetch("SELECT * FROM giveaways WHERE message_id=? AND guild_id=?", (message_id, ctx.guild.id))
-        
-        if not giveaway:
-            await db.close()
-            return await ctx.send("Giveaway not found.", ephemeral=True)
-        
-        entries = await db.fetchall("SELECT user_id FROM giveaway_entries WHERE giveaway_id=?", (giveaway[0],))
-        
-        if not entries:
-            await db.close()
-            return await ctx.send("No entries to reroll from.", ephemeral=True)
-        
-        winners = random.sample([e[0] for e in entries], min(giveaway[5], len(entries)))
-        winner_mentions = [f"<@{w}>" for w in winners]
-        
-        channel = ctx.guild.get_channel(giveaway[2])
-        if channel:
-            embed = discord.Embed(
-                title=f"🔄 Giveaway Rerolled! 🔄",
-                description=f"**Prize:** {giveaway[4]}\n**New Winners:** {', '.join(winner_mentions)}",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await channel.send(content=" ".join(winner_mentions), embed=embed)
-        
-        await db.close()
-        await ctx.send(f"Rerolled! New winners: {', '.join(winner_mentions)}", ephemeral=True)
-
-    @giveaway_group.command(name="list")
-    async def gw_list(self, ctx):
-        """List active giveaways"""
-        db = Database()
-        giveaways = await db.fetchall("SELECT * FROM giveaways WHERE guild_id=? AND active=1", (ctx.guild.id,))
-        await db.close()
-        
-        if not giveaways:
-            return await ctx.send("No active giveaways.", ephemeral=True)
-        
-        embed = discord.Embed(title="🍃 Active Giveaways", color=Colors.SUCCESS)
-        for gw in giveaways:
-            channel = ctx.guild.get_channel(gw[2])
-            ends = datetime.fromisoformat(gw[7]) if isinstance(gw[7], str) else gw[7]
-            embed.add_field(
-                name=gw[4],
-                value=f"Channel: {channel.mention if channel else 'Unknown'}\nEnds: <t:{int(ends.timestamp())}:R>",
-                inline=False
-            )
-        await ctx.send(embed=embed, ephemeral=True)
+        self.scheduled_cog = ScheduledMessages(bot)
+        self.bot.loop.create_task(self.scheduled_cog.run_scheduler())
 
     # ========== SCHEDULED MESSAGES COMMANDS ==========
-    @commands.group(name="schedule", aliases=["sched"])
+    @commands.group(name="schedule", aliases=["sched"], invoke_without_command=True)
     @commands.has_permissions(administrator=True)
-    async def schedule_group(self, ctx):
+    async def schedule(self, ctx):
         """Schedule recurring messages"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(title="🍃 Schedule Commands", color=Colors.PRIMARY)
-            embed.description = (
-                "```\n,,schedule add #channel <time> <message> - Add scheduled text message\n"
-                ",,schedule embed #channel <time> <json> - Add scheduled embed\n"
-                ",,schedule list - List all scheduled messages\n"
-                ",,schedule remove <id> - Remove a scheduled message\n"
-                ",,schedule days <id> <days> - Set which days to run\n"
-                ",,schedule toggle <id> - Enable/disable a schedule\n\n"
-                "Time format: HH:MM (24-hour)\n"
-                "Example: 09:00, 15:30, 20:00\n\n"
-                "Placeholders: {server}, {membercount}, {time}, {date}\n"
-                "Days: monday,tuesday,wednesday,thursday,friday,saturday,sunday\n```"
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+        embed = discord.Embed(
+            title="📅 Schedule Commands",
+            description="```\n,,schedule daily #channel HH:MM <message> - Daily at specific time\n"
+            ",,schedule hourly #channel <hours> <message> - Every X hours\n"
+            ",,schedule minutes #channel <minutes> <message> - Every X minutes\n"
+            ",,schedule weekly #channel HH:MM <days> <message> - Weekly on specific days\n"
+            ",,schedule embed #channel <type> <time> <json> - Add scheduled embed\n"
+            ",,schedule list - List all schedules\n"
+            ",,schedule remove <id> - Remove a schedule\n"
+            ",,schedule toggle <id> - Enable/disable a schedule\n\n"
+            "Examples:\n"
+            "  ,,schedule daily #general 09:00 Good morning!\n"
+            "  ,,schedule hourly #announcements 2 @everyone Reminder!\n"
+            "  ,,schedule minutes #bot-commands 30 Check this out!\n"
+            "  ,,schedule weekly #general 18:00 monday,wednesday,friday Weekly meeting!\n```",
+            color=Colors.PRIMARY
+        )
+        await ctx.send(embed=embed, ephemeral=True)
 
-    @schedule_group.command(name="add")
-    async def sched_add(self, ctx, channel: discord.TextChannel, time: str, *, message: str):
-        """Add a scheduled text message"""
+    @schedule.command(name="daily")
+    async def sched_daily(self, ctx, channel: discord.TextChannel, time: str, *, message: str):
+        """Schedule a daily message at specific time (HH:MM)"""
         if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time):
             return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
         
         db = Database()
         cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by)
-            VALUES (?, ?, ?, ?, 0, 1, '', ?)
+            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+            VALUES (?, ?, ?, ?, 0, 1, '', ?, 'daily', 1)
         """, (ctx.guild.id, channel.id, message, time, ctx.author.id))
         
         schedule_id = cursor.lastrowid
         await db.close()
         
-        await ctx.send(f"✅ Scheduled message added!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}", ephemeral=True)
+        await ctx.send(f"✅ Daily message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}\nMessage: {message[:50]}...", ephemeral=True)
 
-    @schedule_group.command(name="embed")
-    async def sched_embed(self, ctx, channel: discord.TextChannel, time: str, *, embed_json: str):
-        """Add a scheduled embed message (JSON format)"""
-        if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time):
-            return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
-        
-        try:
-            data = json.loads(embed_json)
-            discord.Embed.from_dict(data)
-        except Exception as e:
-            return await ctx.send(f"Invalid embed JSON: {e}", ephemeral=True)
+    @schedule.command(name="hourly")
+    async def sched_hourly(self, ctx, channel: discord.TextChannel, hours: int, *, message: str):
+        """Schedule a message every X hours"""
+        if hours < 1 or hours > 24:
+            return await ctx.send("Hours must be between 1 and 24.", ephemeral=True)
         
         db = Database()
         cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by)
-            VALUES (?, ?, ?, ?, 1, 1, '', ?)
-        """, (ctx.guild.id, channel.id, embed_json, time, ctx.author.id))
+            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+            VALUES (?, ?, ?, '00:00', 0, 1, '', ?, 'hourly', ?)
+        """, (ctx.guild.id, channel.id, message, ctx.author.id, hours))
         
         schedule_id = cursor.lastrowid
         await db.close()
         
-        await ctx.send(f"✅ Scheduled embed added!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}", ephemeral=True)
+        await ctx.send(f"✅ Hourly message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nEvery: {hours} hour(s)\nMessage: {message[:50]}...", ephemeral=True)
 
-    @schedule_group.command(name="list")
-    async def sched_list(self, ctx):
-        """List all scheduled messages"""
+    @schedule.command(name="minutes")
+    async def sched_minutes(self, ctx, channel: discord.TextChannel, minutes: int, *, message: str):
+        """Schedule a message every X minutes"""
+        if minutes < 1 or minutes > 60:
+            return await ctx.send("Minutes must be between 1 and 60.", ephemeral=True)
+        
         db = Database()
-        schedules = await db.fetchall("SELECT * FROM scheduled_messages WHERE guild_id=?", (ctx.guild.id,))
+        cursor = await db.execute("""
+            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+            VALUES (?, ?, ?, '00:00', 0, 1, '', ?, 'minutes', ?)
+        """, (ctx.guild.id, channel.id, message, ctx.author.id, minutes))
+        
+        schedule_id = cursor.lastrowid
         await db.close()
         
-        if not schedules:
-            return await ctx.send("No scheduled messages.", ephemeral=True)
-        
-        embed = discord.Embed(title="🍃 Scheduled Messages", color=Colors.PRIMARY)
-        for s in schedules:
-            channel = ctx.guild.get_channel(s[2])
-            status = "✅ Active" if s[7] else "⏸️ Disabled"
-            days = s[5] if s[5] else "Every day"
-            embed.add_field(
-                name=f"ID: {s[0]} - {status}",
-                value=f"Channel: {channel.mention if channel else 'Unknown'}\nTime: {s[3]}\nDays: {days}\nContent: {s[4][:50]}...",
-                inline=False
-            )
-        await ctx.send(embed=embed, ephemeral=True)
+        await ctx.send(f"✅ Minute-based message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nEvery: {minutes} minute(s)\nMessage: {message[:50]}...", ephemeral=True)
 
-    @schedule_group.command(name="remove")
-    async def sched_remove(self, ctx, schedule_id: int):
-        """Remove a scheduled message"""
-        db = Database()
-        await db.execute("DELETE FROM scheduled_messages WHERE id=? AND guild_id=?", (schedule_id, ctx.guild.id))
-        await db.close()
+    @schedule.command(name="weekly")
+    async def sched_weekly(self, ctx, channel: discord.TextChannel, time: str, days: str, *, message: str):
+        """Schedule a weekly message on specific days"""
+        if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time):
+            return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
         
-        await ctx.send(f"✅ Removed scheduled message ID: {schedule_id}", ephemeral=True)
-
-    @schedule_group.command(name="days")
-    async def sched_days(self, ctx, schedule_id: int, *, days: str):
-        """Set which days the message runs"""
         valid_days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
         day_list = [d.strip().lower() for d in days.split(",")]
         
@@ -407,12 +224,135 @@ class Auto(commands.Cog):
         days_str = ",".join(day_list)
         
         db = Database()
-        await db.execute("UPDATE scheduled_messages SET days=? WHERE id=? AND guild_id=?", (days_str, schedule_id, ctx.guild.id))
+        cursor = await db.execute("""
+            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+            VALUES (?, ?, ?, ?, 0, 1, ?, ?, 'weekly', 1)
+        """, (ctx.guild.id, channel.id, message, time, days_str, ctx.author.id))
+        
+        schedule_id = cursor.lastrowid
         await db.close()
         
-        await ctx.send(f"✅ Schedule ID {schedule_id} will run on: {days_str}", ephemeral=True)
+        await ctx.send(f"✅ Weekly message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}\nDays: {days_str}\nMessage: {message[:50]}...", ephemeral=True)
 
-    @schedule_group.command(name="toggle")
+    @schedule.command(name="embed")
+    async def sched_embed(self, ctx, channel: discord.TextChannel, schedule_type: str, time_or_interval: str, *, embed_json: str):
+        """Add a scheduled embed message"""
+        
+        # Validate JSON
+        try:
+            data = json.loads(embed_json)
+            discord.Embed.from_dict(data)
+        except Exception as e:
+            return await ctx.send(f"Invalid embed JSON: {e}", ephemeral=True)
+        
+        db = Database()
+        
+        if schedule_type == "daily":
+            if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time_or_interval):
+                return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
+            
+            cursor = await db.execute("""
+                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+                VALUES (?, ?, ?, ?, 1, 1, '', ?, 'daily', 1)
+            """, (ctx.guild.id, channel.id, embed_json, time_or_interval, ctx.author.id))
+        
+        elif schedule_type == "hourly":
+            hours = int(time_or_interval)
+            if hours < 1 or hours > 24:
+                return await ctx.send("Hours must be between 1 and 24.", ephemeral=True)
+            
+            cursor = await db.execute("""
+                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+                VALUES (?, ?, ?, '00:00', 1, 1, '', ?, 'hourly', ?)
+            """, (ctx.guild.id, channel.id, embed_json, ctx.author.id, hours))
+        
+        elif schedule_type == "minutes":
+            minutes = int(time_or_interval)
+            if minutes < 1 or minutes > 60:
+                return await ctx.send("Minutes must be between 1 and 60.", ephemeral=True)
+            
+            cursor = await db.execute("""
+                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+                VALUES (?, ?, ?, '00:00', 1, 1, '', ?, 'minutes', ?)
+            """, (ctx.guild.id, channel.id, embed_json, ctx.author.id, minutes))
+        
+        elif schedule_type == "weekly":
+            days = time_or_interval
+            valid_days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+            day_list = [d.strip().lower() for d in days.split(",")]
+            
+            for d in day_list:
+                if d not in valid_days:
+                    return await ctx.send(f"Invalid day: {d}", ephemeral=True)
+            
+            days_str = ",".join(day_list)
+            
+            cursor = await db.execute("""
+                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
+                VALUES (?, ?, ?, '00:00', 1, 1, ?, ?, 'weekly', 1)
+            """, (ctx.guild.id, channel.id, embed_json, days_str, ctx.author.id))
+        else:
+            return await ctx.send("Invalid schedule type. Use: daily, hourly, minutes, weekly", ephemeral=True)
+        
+        schedule_id = cursor.lastrowid
+        await db.close()
+        
+        await ctx.send(f"✅ Scheduled embed added!\nID: `{schedule_id}`\nChannel: {channel.mention}\nType: {schedule_type}", ephemeral=True)
+
+    @schedule.command(name="list")
+    async def sched_list(self, ctx):
+        """List all scheduled messages"""
+        db = Database()
+        schedules = await db.fetchall("SELECT * FROM scheduled_messages WHERE guild_id=?", (ctx.guild.id,))
+        await db.close()
+        
+        if not schedules:
+            return await ctx.send("No scheduled messages.", ephemeral=True)
+        
+        embed = discord.Embed(title="📅 Scheduled Messages", color=Colors.PRIMARY)
+        for s in schedules:
+            if hasattr(s, 'keys'):
+                s_dict = s
+            else:
+                s_dict = {
+                    'id': s[0], 'channel_id': s[2], 'content': s[4],
+                    'interval_type': s[9] if len(s) > 9 else 'daily',
+                    'interval_value': s[10] if len(s) > 10 else 1,
+                    'time': s[3], 'days': s[5], 'active': s[7]
+                }
+            
+            channel = ctx.guild.get_channel(s_dict['channel_id'])
+            status = "✅ Active" if s_dict['active'] else "⏸️ Disabled"
+            
+            # Format schedule info
+            if s_dict['interval_type'] == 'daily':
+                schedule_info = f"Daily at {s_dict['time']}"
+            elif s_dict['interval_type'] == 'hourly':
+                schedule_info = f"Every {s_dict['interval_value']} hour(s)"
+            elif s_dict['interval_type'] == 'minutes':
+                schedule_info = f"Every {s_dict['interval_value']} minute(s)"
+            elif s_dict['interval_type'] == 'weekly':
+                schedule_info = f"Weekly on {s_dict['days']} at {s_dict['time']}"
+            else:
+                schedule_info = "Unknown"
+            
+            embed.add_field(
+                name=f"ID: {s_dict['id']} - {status}",
+                value=f"Channel: {channel.mention if channel else 'Unknown'}\nSchedule: {schedule_info}\nContent: {s_dict['content'][:50]}...",
+                inline=False
+            )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @schedule.command(name="remove")
+    async def sched_remove(self, ctx, schedule_id: int):
+        """Remove a scheduled message"""
+        db = Database()
+        await db.execute("DELETE FROM scheduled_messages WHERE id=? AND guild_id=?", (schedule_id, ctx.guild.id))
+        await db.close()
+        
+        await ctx.send(f"✅ Removed scheduled message ID: {schedule_id}", ephemeral=True)
+
+    @schedule.command(name="toggle")
     async def sched_toggle(self, ctx, schedule_id: int):
         """Enable/disable a scheduled message"""
         db = Database()
@@ -422,13 +362,13 @@ class Auto(commands.Cog):
             await db.close()
             return await ctx.send("Schedule not found.", ephemeral=True)
         
-        new_state = not schedule[0]
+        current = schedule[0] if not hasattr(schedule, 'keys') else schedule['active']
+        new_state = not current
         await db.execute("UPDATE scheduled_messages SET active=? WHERE id=?", (1 if new_state else 0, schedule_id))
         await db.close()
         
         await ctx.send(f"✅ Schedule ID {schedule_id} {'activated' if new_state else 'deactivated'}", ephemeral=True)
 
 
-# ========== SETUP ==========
 async def setup(bot):
     await bot.add_cog(Auto(bot))

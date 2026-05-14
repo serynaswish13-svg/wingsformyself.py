@@ -468,7 +468,7 @@ class Database:
                 UNIQUE(giveaway_id, user_id)
             );
 
-            -- ========== SCHEDULED MESSAGES ==========
+            -- ========== SCHEDULED MESSAGES (UPDATED) ==========
             CREATE TABLE IF NOT EXISTS scheduled_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -480,7 +480,9 @@ class Database:
                 active INTEGER DEFAULT 1,
                 last_run TIMESTAMP,
                 created_by INTEGER NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                interval_type TEXT DEFAULT 'daily',
+                interval_value INTEGER DEFAULT 1
             );
 
             -- ========== USER STATS ==========
