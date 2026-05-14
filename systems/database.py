@@ -557,8 +557,19 @@ class Database:
                 PRIMARY KEY (channel_id, user_id)
             );
 
-            -- ========== AUTOMOD WHITELIST/BLACKLIST ==========
+            -- ========== AUTOMOD WHITELIST ==========
             CREATE TABLE IF NOT EXISTS automod_whitelist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                target_type TEXT NOT NULL,
+                added_by INTEGER NOT NULL,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(guild_id, target_id, target_type)
+            );
+
+            -- ========== AUTOMOD BLACKLIST ==========
+            CREATE TABLE IF NOT EXISTS automod_blacklist (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
                 target_id INTEGER NOT NULL,
@@ -570,6 +581,7 @@ class Database:
             """
             await conn.executescript(schema)
             await conn.commit()
+            print("✅ Database schema setup complete")
 
     async def execute(self, query, params=None):
         async with self._lock:
