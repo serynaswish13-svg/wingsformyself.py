@@ -1,8 +1,15 @@
 import aiosqlite
 import os
 import asyncio
+import sys
 
-DATABASE_PATH = os.getenv("DATABASE_URL", "sqlite:///wingsformyself.db").replace("sqlite:///", "")
+# Detect OS and set appropriate database path
+if sys.platform == 'win32':
+    # Windows - use current directory
+    DATABASE_PATH = "wingsformyself.db"
+else:
+    # Linux (Render) - use /tmp directory (writable)
+    DATABASE_PATH = "/tmp/wingsformyself.db"
 
 class Database:
     _instance = None
@@ -480,7 +487,9 @@ class Database:
                 active INTEGER DEFAULT 1,
                 last_run TIMESTAMP,
                 created_by INTEGER NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                interval_type TEXT DEFAULT 'daily',
+                interval_value INTEGER DEFAULT 1
             );
 
             -- ========== USER STATS ==========
@@ -549,7 +558,7 @@ class Database:
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 
-            -- ========== CHANNEL MUTES (Per-Channel) ==========
+            -- ========== CHANNEL MUTES ==========
             CREATE TABLE IF NOT EXISTS channel_mutes (
                 channel_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
