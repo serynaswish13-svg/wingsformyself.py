@@ -8,17 +8,14 @@ import yt_dlp as youtube_dl
 import os
 
 # ========== COOKIE SETUP ==========
-# Get the absolute path to cookies.txt
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COOKIES_PATH = os.path.join(BASE_DIR, 'cookies.txt')
 
-# Check if cookies file exists
 if os.path.exists(COOKIES_PATH):
     print(f"[ MUSIC ] ✅ Cookies loaded from {COOKIES_PATH}")
     COOKIES_AVAILABLE = True
 else:
     print(f"[ MUSIC ] ⚠️ No cookies file found at {COOKIES_PATH}")
-    print(f"[ MUSIC ] YouTube may be limited. Add cookies.txt to fix.")
     COOKIES_AVAILABLE = False
 
 # ========== FFMPEG OPTIONS ==========
@@ -27,7 +24,7 @@ FFMPEG_OPTIONS = {
     'options': '-vn -bufsize 64k -loglevel quiet'
 }
 
-# ========== YT-DLP OPTIONS WITH COOKIES ==========
+# ========== YT-DLP OPTIONS ==========
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
@@ -44,6 +41,29 @@ YDL_OPTIONS = {
     },
     'user_agent': 'Mozilla/5.0 (Linux; Android 13; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36'
 }
+
+
+# ========== FALLBACK VIEW FOR SEARCH FAILURE ==========
+class SearchFallbackView(View):
+    def __init__(self, query):
+        super().__init__(timeout=60)
+        self.query = query.replace(" ", "+")
+    
+    @discord.ui.button(label="🔍 Search on YouTube", style=discord.ButtonStyle.danger)
+    async def youtube_search(self, interaction, button):
+        await interaction.response.send_message(f"🔍 Try searching manually: https://youtube.com/results?search_query={self.query}", ephemeral=True)
+    
+    @discord.ui.button(label="🎵 Search on SoundCloud", style=discord.ButtonStyle.primary)
+    async def soundcloud_search(self, interaction, button):
+        await interaction.response.send_message(f"🎵 Try searching on SoundCloud: https://soundcloud.com/search?q={self.query}", ephemeral=True)
+    
+    @discord.ui.button(label="🎧 Search on Audiomack", style=discord.ButtonStyle.success)
+    async def audiomack_search(self, interaction, button):
+        await interaction.response.send_message(f"🎧 Try searching on Audiomack: https://audiomack.com/search?q={self.query}", ephemeral=True)
+    
+    @discord.ui.button(label="❌ Close", style=discord.ButtonStyle.secondary)
+    async def close(self, interaction, button):
+        await interaction.message.delete()
 
 
 class MusicControls(View):
@@ -192,48 +212,83 @@ class Music(commands.Cog):
         self.bot = bot
         self.players = {}
 
-    async def get_audio(self, query):
-        """Extract audio from YouTube using cookies"""
-        
+    async def search_soundcloud(self, query):
+        """Search SoundCloud for a track"""
         with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
             try:
-                if re.match(r'^https?://', query):
+                # Search SoundCloud
+                search_query = f"scsearch1:{query}"
+                info = ydl.extract_info(search_query, download=False)
+                if info and 'entries' in info and info['entries']:
+                    info = info['entries'][0]
+                    title = info.get('title', 'Unknown')
+                    url = info.get('url')
+                    if url:
+                        return title, url, 'soundcloud'
+                return None, None, None
+            except Exception as e:
+                print(f"SoundCloud search error: {e}")
+                return None, None, None
+
+    async def get_audio(self, query, search_platform='youtube'):
+        """Extract audio from YouTube or SoundCloud"""
+        
+        # Check if it's a direct URL
+        if re.match(r'^https?://', query):
+            with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
+                try:
                     info = ydl.extract_info(query, download=False)
-                else:
+                    title = info.get('title', 'Unknown')
+                    url = info.get('url')
+                    
+                    if not url and 'formats' in info:
+                        for f in info['formats']:
+                            if f.get('acodec') != 'none':
+                                url = f['url']
+                                break
+                    
+                    if url:
+                        platform = 'soundcloud' if 'soundcloud' in query.lower() else 'youtube'
+                        return title, url, platform
+                except Exception as e:
+                    print(f"Direct URL error: {e}")
+                    return None, None, None
+        
+        # Search on YouTube first
+        if search_platform == 'youtube':
+            with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
+                try:
                     search_query = f"ytsearch1:{query}"
                     info = ydl.extract_info(search_query, download=False)
                     if info and 'entries' in info and info['entries']:
                         info = info['entries'][0]
-                    else:
-                        return None, None
-                
-                title = info.get('title', 'Unknown')
-                url = info.get('url')
-                
-                if not url and 'formats' in info:
-                    for f in info['formats']:
-                        if f.get('acodec') != 'none':
-                            url = f['url']
-                            break
-                
-                if url:
-                    print(f"Found: {title}")
-                    return title, url
-                
-                return None, None
-                
-            except Exception as e:
-                print(f"Extract error: {e}")
-                return None, None
+                        title = info.get('title', 'Unknown')
+                        url = info.get('url')
+                        
+                        if not url and 'formats' in info:
+                            for f in info['formats']:
+                                if f.get('acodec') != 'none':
+                                    url = f['url']
+                                    break
+                        
+                        if url:
+                            return title, url, 'youtube'
+                except Exception as e:
+                    print(f"YouTube search error: {e}")
+            
+            # If YouTube fails, try SoundCloud
+            return await self.search_soundcloud(query)
+        
+        return None, None, None
 
     @commands.command(name="play", aliases=["p"])
     async def play(self, ctx, *, query: str = None):
-        """Play music from YouTube"""
+        """Play music from YouTube or SoundCloud"""
         
         if not query:
             embed = discord.Embed(
                 title="Play Music",
-                description="```\n,,play <song name> - Search YouTube\n,,play <URL>        - Play from link\n\nExamples:\n,,play Deftones Sextape\n,,play https://youtu.be/f0pdwd0miqs\n```",
+                description="```\n,,play <song name> - Search and play\n,,play <URL> - Play from link\n\nSupported Platforms:\n✓ YouTube\n✓ SoundCloud\n```",
                 color=0x2d8a4e
             )
             return await ctx.send(embed=embed, ephemeral=True, delete_after=15)
@@ -250,12 +305,62 @@ class Music(commands.Cog):
             await ctx.send("You're not in the bot's voice channel.", ephemeral=True, delete_after=5)
             return
         
-        searching = await ctx.send("Searching...")
+        searching = await ctx.send("🔍 Searching...")
         
-        title, url = await self.get_audio(query)
+        # Try YouTube first, then SoundCloud
+        title, url, platform = await self.get_audio(query, 'youtube')
+        
+        # If not found, show fallback options
+        if not title or not url:
+            embed = discord.Embed(
+                title="❌ Could Not Find Song",
+                description=f"No results found for **{query}**\n\nTry using a direct URL or search on these platforms:",
+                color=0xe74c3c
+            )
+            view = SearchFallbackView(query)
+            await searching.edit(content=None, embed=embed, view=view)
+            return
+        
+        player = self.players.get(ctx.guild.id)
+        if not player:
+            player = MusicPlayer(ctx, voice_client)
+            self.players[ctx.guild.id] = player
+        
+        player.queue.append((title, url, ctx.author.display_name))
+        
+        platform_emoji = "🎵" if platform == 'soundcloud' else "▶️"
+        
+        if not voice_client.is_playing():
+            await player.play_next()
+            await searching.edit(content=f"{platform_emoji} Now playing: **{title}**")
+        else:
+            await searching.edit(content=f"📋 Added to queue: **{title}** (Position: {len(player.queue)})")
+
+    @commands.command(name="playyt", aliases=["pyt"])
+    async def play_youtube(self, ctx, *, query: str = None):
+        """Force search on YouTube only"""
+        if not query:
+            return await ctx.send("Usage: `,,playyt <song name or URL>`", ephemeral=True)
+        
+        if not ctx.author.voice:
+            await ctx.send("Join a voice channel first.", ephemeral=True, delete_after=5)
+            return
+        
+        voice_client = ctx.voice_client
+        if not voice_client:
+            voice_client = await ctx.author.voice.channel.connect()
+        
+        searching = await ctx.send("🔍 Searching YouTube...")
+        
+        title, url, platform = await self.get_audio(query, 'youtube')
         
         if not title or not url:
-            await searching.edit(content=f"Could not find: {query}\nTry using a direct YouTube link.")
+            embed = discord.Embed(
+                title="❌ Could Not Find Song on YouTube",
+                description=f"No results found for **{query}**\n\nTry using `,,play` for SoundCloud fallback.",
+                color=0xe74c3c
+            )
+            await searching.edit(content=None, embed=embed)
             return
         
         player = self.players.get(ctx.guild.id)
@@ -267,9 +372,49 @@ class Music(commands.Cog):
         
         if not voice_client.is_playing():
             await player.play_next()
-            await searching.edit(content=f"Now playing: {title}")
+            await searching.edit(content=f"▶️ Now playing on YouTube: **{title}**")
         else:
-            await searching.edit(content=f"Added to queue: {title} (Position: {len(player.queue)})")
+            await searching.edit(content=f"📋 Added to queue: **{title}** (Position: {len(player.queue)})")
+
+    @commands.command(name="playsc", aliases=["psc"])
+    async def play_soundcloud(self, ctx, *, query: str = None):
+        """Force search on SoundCloud only"""
+        if not query:
+            return await ctx.send("Usage: `,,playsc <song name or URL>`", ephemeral=True)
+        
+        if not ctx.author.voice:
+            await ctx.send("Join a voice channel first.", ephemeral=True, delete_after=5)
+            return
+        
+        voice_client = ctx.voice_client
+        if not voice_client:
+            voice_client = await ctx.author.voice.channel.connect()
+        
+        searching = await ctx.send("🎵 Searching SoundCloud...")
+        
+        title, url, platform = await self.search_soundcloud(query)
+        
+        if not title or not url:
+            embed = discord.Embed(
+                title="❌ Could Not Find Song on SoundCloud",
+                description=f"No results found for **{query}**\n\nTry using `,,play` for YouTube search.",
+                color=0xe74c3c
+            )
+            await searching.edit(content=None, embed=embed)
+            return
+        
+        player = self.players.get(ctx.guild.id)
+        if not player:
+            player = MusicPlayer(ctx, voice_client)
+            self.players[ctx.guild.id] = player
+        
+        player.queue.append((title, url, ctx.author.display_name))
+        
+        if not voice_client.is_playing():
+            await player.play_next()
+            await searching.edit(content=f"🎵 Now playing on SoundCloud: **{title}**")
+        else:
+            await searching.edit(content=f"📋 Added to queue: **{title}** (Position: {len(player.queue)})")
 
     @commands.command(name="stop")
     async def stop(self, ctx):

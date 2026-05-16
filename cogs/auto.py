@@ -42,55 +42,59 @@ class ScheduledMessages(commands.Cog):
                     
                     # Check if schedule should run
                     should_run = False
+                    last_run = None
+                    
+                    if sched.get('last_run'):
+                        try:
+                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                        except:
+                            last_run = None
                     
                     # Check by interval type
-                    if sched.get('interval_type') == 'hourly':
+                    interval_type = sched.get('interval_type', 'daily')
+                    
+                    if interval_type == 'minutes':
+                        # Run every X minutes
+                        minutes = sched.get('interval_value', 5)
+                        if last_run:
+                            minutes_since = (now - last_run).total_seconds() / 60
+                            if minutes_since >= minutes:
+                                should_run = True
+                        else:
+                            should_run = True
+                    
+                    elif interval_type == 'hourly':
                         # Run every X hours
                         hours = sched.get('interval_value', 1)
-                        if sched.get('last_run'):
-                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                        if last_run:
                             hours_since = (now - last_run).total_seconds() / 3600
                             if hours_since >= hours:
                                 should_run = True
                         else:
                             should_run = True
                     
-                    elif sched.get('interval_type') == 'daily':
+                    elif interval_type == 'daily':
                         # Run at specific time each day
                         current_time = now.strftime("%H:%M")
                         if current_time == sched['time']:
-                            # Check if already ran today
-                            if sched.get('last_run'):
-                                last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                            if last_run:
                                 if last_run.date() != now.date():
                                     should_run = True
                             else:
                                 should_run = True
                     
-                    elif sched.get('interval_type') == 'weekly':
+                    elif interval_type == 'weekly':
                         # Run on specific days at specific time
                         current_time = now.strftime("%H:%M")
                         current_day = now.strftime("%A").lower()
                         if current_time == sched['time']:
                             days = sched['days'].split(',') if sched['days'] else []
                             if current_day in days:
-                                if sched.get('last_run'):
-                                    last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
+                                if last_run:
                                     if last_run.date() != now.date():
                                         should_run = True
                                 else:
                                     should_run = True
-                    
-                    elif sched.get('interval_type') == 'minutes':
-                        # Run every X minutes
-                        minutes = sched.get('interval_value', 5)
-                        if sched.get('last_run'):
-                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
-                            minutes_since = (now - last_run).total_seconds() / 60
-                            if minutes_since >= minutes:
-                                should_run = True
-                        else:
-                            should_run = True
                     
                     # Send message if should run
                     if should_run:
@@ -106,32 +110,34 @@ class ScheduledMessages(commands.Cog):
                                 content = content.replace("{date}", now.strftime("%B %d, %Y"))
                                 
                                 # Send as embed or normal message
-                                if sched['is_embed']:
-                                    try:
-                                        data = json.loads(content)
-                                        embed = discord.Embed.from_dict(data)
-                                        await channel.send(embed=embed)
-                                    except:
+                                try:
+                                    if sched['is_embed']:
+                                        try:
+                                            data = json.loads(content)
+                                            embed = discord.Embed.from_dict(data)
+                                            await channel.send(embed=embed)
+                                        except:
+                                            await channel.send(content)
+                                    else:
                                         await channel.send(content)
-                                else:
-                                    await channel.send(content)
-                                
-                                # Update last run time
-                                await db.execute("UPDATE scheduled_messages SET last_run=? WHERE id=?", (now.isoformat(), sched['id']))
+                                    
+                                    # Update last run time
+                                    await db.execute("UPDATE scheduled_messages SET last_run=? WHERE id=?", (now.isoformat(), sched['id']))
+                                    print(f"[SCHEDULER] Sent message ID {sched['id']} at {now}")
+                                except Exception as send_error:
+                                    print(f"[SCHEDULER] Failed to send message ID {sched['id']}: {send_error}")
                 
                 await db.close()
             except Exception as e:
                 print(f"Scheduler error: {e}")
             
-            await asyncio.sleep(30)  # Check every 30 seconds
+            await asyncio.sleep(10)  # Check every 10 seconds for better accuracy
 
 
 # ========== MAIN AUTO COG ==========
 class Auto(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.scheduled_cog = ScheduledMessages(bot)
-        self.bot.loop.create_task(self.scheduled_cog.run_scheduler())
 
     # ========== SCHEDULED MESSAGES COMMANDS ==========
     @commands.group(name="schedule", aliases=["sched"], invoke_without_command=True)
