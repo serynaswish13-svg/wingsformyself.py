@@ -55,12 +55,8 @@ class WingsForMyself(commands.Bot):
         
         cmd_name = ctx.command.name if ctx.command else ""
         
-        # Get the full command path (for subcommands like "giveaway create")
-        full_cmd = ctx.command.qualified_name if ctx.command else ""
-        
         # Map command names to (fake_permission, native_permission)
         perm_map = {
-            # Moderation
             'ban': ('ban', 'ban_members'),
             'kick': ('kick', 'kick_members'),
             'timeout': ('timeout', 'moderate_members'),
@@ -69,25 +65,17 @@ class WingsForMyself(commands.Bot):
             'lock': ('lock', 'manage_channels'),
             'unlock': ('unlock', 'manage_channels'),
             'slowmode': ('slowmode', 'manage_channels'),
-            
-            # Jail
             'jail': ('jail', 'manage_roles'),
             'unjail': ('unjail', 'manage_roles'),
             'jailtoggle': ('jailtoggle', 'administrator'),
-            
-            # Mutes
             'rmute': ('rmute', 'manage_roles'),
             'unrmute': ('unrmute', 'manage_roles'),
             'imute': ('imute', 'manage_roles'),
             'unimute': ('unimute', 'manage_roles'),
-            
-            # Channel Mutes
             'cmute': ('cmute', 'manage_channels'),
             'cunmute': ('cunmute', 'manage_channels'),
             'cmuteinfo': ('cmuteinfo', 'manage_channels'),
             'cmutelist': ('cmutelist', 'manage_channels'),
-            
-            # Voice Commands
             'vcsetup': ('vc_admin', 'administrator'),
             'vclock': ('vc_lock', 'manage_channels'),
             'vcunlock': ('vc_lock', 'manage_channels'),
@@ -95,47 +83,44 @@ class WingsForMyself(commands.Bot):
             'vclimit': ('vc_limit', 'manage_channels'),
             'vckick': ('vc_kick', 'move_members'),
             'vctransfer': ('vc_transfer', 'move_members'),
-            
-            # Giveaway Commands (group and subcommands)
             'giveaway': ('create_giveaway', 'administrator'),
             'gw': ('create_giveaway', 'administrator'),
-            
-            # Auto Commands
             'schedule': ('manage_scheduled', 'administrator'),
             'sched': ('manage_scheduled', 'administrator'),
-            
-            # Settings
             'settings': ('manage_settings', 'administrator'),
             'config': ('manage_settings', 'administrator'),
         }
         
-        # Check if this command or its parent needs permission
         if cmd_name in perm_map:
             fake_perm, native_perm = perm_map[cmd_name]
         elif ctx.command and ctx.command.parent and ctx.command.parent.name in perm_map:
             fake_perm, native_perm = perm_map[ctx.command.parent.name]
         else:
-            # Command not in map - allow it
             return True
         
-        # Check fake permission first
         if await has_fake_permission(self, ctx.author, ctx.guild, fake_perm):
             return True
         
-        # Fall back to native Discord permission
         if native_perm and getattr(ctx.author.guild_permissions, native_perm, False):
             return True
         
-        # No permission - deny
         await ctx.send(f"[ ! ] You don't have permission to use `{cmd_name}`.", ephemeral=True, delete_after=5)
         return False
 
     async def setup_health_server(self):
-        """Silent health server to keep bot awake on Render"""
+        """Silent health server that keeps both bot AND database awake"""
         try:
             from aiohttp import web
+            from systems.database import Database
             
             async def health_check(request):
+                # Run a lightweight query to keep Neon database alive
+                try:
+                    db = Database()
+                    await db.fetch("SELECT 1")
+                    await db.close()
+                except Exception as e:
+                    print(f"Health check DB error: {e}")
                 return web.Response(text="OK", status=200)
             
             app = web.Application()
@@ -146,8 +131,9 @@ class WingsForMyself(commands.Bot):
             await runner.setup()
             site = web.TCPSite(runner, '0.0.0.0', 8080)
             await site.start()
+            print("✅ Health server running on port 8080")
         except Exception as e:
-            pass
+            print(f"⚠️ Health server failed: {e}")
 
     async def setup_hook(self):
         """Load all cogs and setup the bot"""
