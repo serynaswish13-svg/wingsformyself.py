@@ -119,6 +119,26 @@ class Database:
                 UNIQUE(user_id, guild_id, role_id)
             );
 
+            -- ========== STRIPPED ROLES FOR AUTO-RESTORE ==========
+            CREATE TABLE IF NOT EXISTS stripped_roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                moderator_id INTEGER NOT NULL,
+                reason TEXT,
+                restore_at TIMESTAMP,
+                role_ids TEXT,
+                stripped_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- ========== CHANNEL MUTES ==========
+            CREATE TABLE IF NOT EXISTS channel_mutes (
+                channel_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                release_at TIMESTAMP,
+                PRIMARY KEY (channel_id, user_id)
+            );
+
             -- ========== FAKE PERMISSIONS ==========
             CREATE TABLE IF NOT EXISTS fake_permissions (
                 guild_id INTEGER NOT NULL,
@@ -558,14 +578,6 @@ class Database:
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 
-            -- ========== CHANNEL MUTES ==========
-            CREATE TABLE IF NOT EXISTS channel_mutes (
-                channel_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                release_at TIMESTAMP,
-                PRIMARY KEY (channel_id, user_id)
-            );
-
             -- ========== AUTOMOD WHITELIST ==========
             CREATE TABLE IF NOT EXISTS automod_whitelist (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -587,6 +599,19 @@ class Database:
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(guild_id, target_id, target_type)
             );
+
+            -- ========== INDEXES FOR PERFORMANCE ==========
+            CREATE INDEX IF NOT EXISTS idx_modlogs_guild ON modlogs(guild_id);
+            CREATE INDEX IF NOT EXISTS idx_modlogs_user ON modlogs(user_id);
+            CREATE INDEX IF NOT EXISTS idx_warnings_guild ON warnings(guild_id);
+            CREATE INDEX IF NOT EXISTS idx_warnings_user ON warnings(user_id);
+            CREATE INDEX IF NOT EXISTS idx_jailed_users_guild ON jailed_users(guild_id);
+            CREATE INDEX IF NOT EXISTS idx_jailed_users_release ON jailed_users(release_at);
+            CREATE INDEX IF NOT EXISTS idx_stripped_roles_guild ON stripped_roles(guild_id);
+            CREATE INDEX IF NOT EXISTS idx_stripped_roles_restore ON stripped_roles(restore_at);
+            CREATE INDEX IF NOT EXISTS idx_channel_mutes_release ON channel_mutes(release_at);
+            CREATE INDEX IF NOT EXISTS idx_giveaways_active ON giveaways(active, ends_at);
+            CREATE INDEX IF NOT EXISTS idx_reminders_remind ON reminders(remind_at, reminded);
             """
             await conn.executescript(schema)
             await conn.commit()
