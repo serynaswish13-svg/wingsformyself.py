@@ -9,7 +9,7 @@ class TestCog(commands.Cog):
 
     @commands.command(name="tsts")
     async def test_command(self, ctx):
-        """Simple test command to check for double execution"""
+        """Simptle test command to check for double execution"""
         embed = discord.Embed(
             title="🧪 Test Command",
             description=f"**Execution Time:** {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
