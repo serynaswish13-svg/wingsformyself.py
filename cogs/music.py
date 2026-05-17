@@ -12,10 +12,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COOKIES_PATH = os.path.join(BASE_DIR, 'cookies.txt')
 
 if os.path.exists(COOKIES_PATH):
-    print(f"[ MUSIC ] ✅ Cookies loaded from {COOKIES_PATH}")
+    print(f"[ MUSIC ] Cookies loaded from {COOKIES_PATH}")
     COOKIES_AVAILABLE = True
 else:
-    print(f"[ MUSIC ] ⚠️ No cookies file found at {COOKIES_PATH}")
+    print(f"[ MUSIC ] No cookies file found")
     COOKIES_AVAILABLE = False
 
 # ========== FFMPEG OPTIONS ==========
@@ -24,54 +24,52 @@ FFMPEG_OPTIONS = {
     'options': '-vn -bufsize 64k -loglevel quiet'
 }
 
-# ========== YT-DLP OPTIONS ==========
-YDL_OPTIONS = {
+# ========== YOUTUBE OPTIONS (MOST RELIABLE) ==========
+YDL_OPTIONS_YOUTUBE = {
     'format': 'bestaudio/best',
     'quiet': True,
     'no_warnings': True,
     'ignoreerrors': True,
-    'source_address': '0.0.0.0',
-    'geo_bypass': True,
+    'extract_flat': False,
     'cookiefile': COOKIES_PATH if COOKIES_AVAILABLE else None,
     'extractor_args': {
         'youtube': {
             'player_client': ['android', 'ios'],
-            'skip': ['hls', 'dash'],
         }
-    },
-    'user_agent': 'Mozilla/5.0 (Linux; Android 13; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36'
+    }
 }
 
+# ========== SOUNDCLOUD OPTIONS ==========
+YDL_OPTIONS_SOUNDCLOUD = {
+    'format': 'bestaudio/best',
+    'quiet': True,
+    'no_warnings': True,
+    'ignoreerrors': True,
+    'extract_flat': False,
+}
 
-# ========== FALLBACK VIEW FOR SEARCH FAILURE ==========
 class SearchFallbackView(View):
     def __init__(self, query):
         super().__init__(timeout=60)
         self.query = query.replace(" ", "+")
     
-    @discord.ui.button(label="🔍 Search on YouTube", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="YouTube", style=discord.ButtonStyle.danger)
     async def youtube_search(self, interaction, button):
-        await interaction.response.send_message(f"🔍 Try searching manually: https://youtube.com/results?search_query={self.query}", ephemeral=True)
+        await interaction.response.send_message(f"Search YouTube: https://youtube.com/results?search_query={self.query}", ephemeral=True)
     
-    @discord.ui.button(label="🎵 Search on SoundCloud", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="SoundCloud", style=discord.ButtonStyle.primary)
     async def soundcloud_search(self, interaction, button):
-        await interaction.response.send_message(f"🎵 Try searching on SoundCloud: https://soundcloud.com/search?q={self.query}", ephemeral=True)
+        await interaction.response.send_message(f"Search SoundCloud: https://soundcloud.com/search?q={self.query}", ephemeral=True)
     
-    @discord.ui.button(label="🎧 Search on Audiomack", style=discord.ButtonStyle.success)
-    async def audiomack_search(self, interaction, button):
-        await interaction.response.send_message(f"🎧 Try searching on Audiomack: https://audiomack.com/search?q={self.query}", ephemeral=True)
-    
-    @discord.ui.button(label="❌ Close", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.secondary)
     async def close(self, interaction, button):
         await interaction.message.delete()
-
 
 class MusicControls(View):
     def __init__(self, ctx, player):
         super().__init__(timeout=None)
         self.ctx = ctx
         self.player = player
-        self.message = None
 
     async def interaction_check(self, interaction):
         if interaction.user != self.ctx.author:
@@ -108,7 +106,7 @@ class MusicControls(View):
     @discord.ui.button(label="📋", style=discord.ButtonStyle.secondary)
     async def queue_btn(self, interaction, button):
         if not self.player.queue:
-            await interaction.response.send_message("Queue is empty.", ephemeral=True, delete_after=3)
+            await interaction.response.send_message("Queue is empty.", ephemeral=True)
             return
         
         queue_list = []
@@ -118,12 +116,8 @@ class MusicControls(View):
         if len(self.player.queue) > 10:
             queue_list.append(f"... + {len(self.player.queue) - 10} more")
         
-        embed = discord.Embed(
-            title="Music Queue",
-            description="\n".join(queue_list),
-            color=0x2d8a4e
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=15)
+        embed = discord.Embed(title="Music Queue", description="\n".join(queue_list), color=0x2d8a4e)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @discord.ui.button(label="🔊", style=discord.ButtonStyle.secondary)
     async def volume_up_btn(self, interaction, button):
@@ -131,7 +125,7 @@ class MusicControls(View):
             current = self.player.voice_client.source.volume
             new_vol = min(1.0, current + 0.1)
             self.player.voice_client.source.volume = new_vol
-            await interaction.response.send_message(f"Volume: {int(new_vol * 100)}%", ephemeral=True, delete_after=2)
+            await interaction.response.send_message(f"Volume: {int(new_vol * 100)}%", ephemeral=True)
 
     @discord.ui.button(label="🔉", style=discord.ButtonStyle.secondary)
     async def volume_down_btn(self, interaction, button):
@@ -139,7 +133,7 @@ class MusicControls(View):
             current = self.player.voice_client.source.volume
             new_vol = max(0.0, current - 0.1)
             self.player.voice_client.source.volume = new_vol
-            await interaction.response.send_message(f"Volume: {int(new_vol * 100)}%", ephemeral=True, delete_after=2)
+            await interaction.response.send_message(f"Volume: {int(new_vol * 100)}%", ephemeral=True)
 
 
 class MusicPlayer:
@@ -150,7 +144,6 @@ class MusicPlayer:
         self.current = None
         self.is_playing = False
         self.loop = False
-        self.now_playing_message = None
 
     async def play_next(self):
         if self.loop and self.current:
@@ -181,7 +174,6 @@ class MusicPlayer:
                 options=FFMPEG_OPTIONS['options']
             )
             source.volume = 0.5
-            
             self.voice_client.play(source, after=after_playing)
             
             embed = discord.Embed(
@@ -191,15 +183,9 @@ class MusicPlayer:
                 timestamp=datetime.utcnow()
             )
             embed.set_footer(text=f"Requested by {requester}")
-            if self.ctx.guild.icon:
-                embed.set_thumbnail(url=self.ctx.guild.icon.url)
             
             view = MusicControls(self.ctx, self)
-            
-            if self.now_playing_message:
-                await self.now_playing_message.edit(embed=embed, view=view)
-            else:
-                self.now_playing_message = await self.ctx.send(embed=embed, view=view)
+            await self.ctx.send(embed=embed, view=view)
             
         except Exception as e:
             print(f"Playback error: {e}")
@@ -212,72 +198,105 @@ class Music(commands.Cog):
         self.bot = bot
         self.players = {}
 
-    async def search_soundcloud(self, query):
-        """Search SoundCloud for a track"""
-        with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
-            try:
-                # Search SoundCloud
-                search_query = f"scsearch1:{query}"
+    async def extract_youtube(self, query):
+        """Extract audio from YouTube URL or search"""
+        try:
+            with youtube_dl.YoutubeDL(YDL_OPTIONS_YOUTUBE) as ydl:
+                # Check if it's a URL
+                if re.match(r'^https?://(www\.)?(youtube\.com|youtu\.be)', query):
+                    info = ydl.extract_info(query, download=False)
+                    if info:
+                        title = info.get('title', 'Unknown')
+                        # Get best audio URL
+                        url = None
+                        if 'url' in info:
+                            url = info['url']
+                        elif 'formats' in info:
+                            for f in info['formats']:
+                                if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
+                                    url = f['url']
+                                    break
+                            if not url:
+                                for f in info['formats']:
+                                    if f.get('acodec') != 'none':
+                                        url = f['url']
+                                        break
+                        if url:
+                            return title, url, 'youtube'
+                
+                # Search on YouTube
+                search_query = f"ytsearch1:{query}"
                 info = ydl.extract_info(search_query, download=False)
                 if info and 'entries' in info and info['entries']:
-                    info = info['entries'][0]
-                    title = info.get('title', 'Unknown')
-                    url = info.get('url')
-                    if url:
-                        return title, url, 'soundcloud'
-                return None, None, None
-            except Exception as e:
-                print(f"SoundCloud search error: {e}")
-                return None, None, None
-
-    async def get_audio(self, query, search_platform='youtube'):
-        """Extract audio from YouTube or SoundCloud"""
-        
-        # Check if it's a direct URL
-        if re.match(r'^https?://', query):
-            with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
-                try:
-                    info = ydl.extract_info(query, download=False)
-                    title = info.get('title', 'Unknown')
-                    url = info.get('url')
-                    
-                    if not url and 'formats' in info:
-                        for f in info['formats']:
-                            if f.get('acodec') != 'none':
+                    entry = info['entries'][0]
+                    title = entry.get('title', 'Unknown')
+                    url = None
+                    if 'url' in entry:
+                        url = entry['url']
+                    elif 'formats' in entry:
+                        for f in entry['formats']:
+                            if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
                                 url = f['url']
                                 break
-                    
+                        if not url:
+                            for f in entry['formats']:
+                                if f.get('acodec') != 'none':
+                                    url = f['url']
+                                    break
                     if url:
-                        platform = 'soundcloud' if 'soundcloud' in query.lower() else 'youtube'
-                        return title, url, platform
-                except Exception as e:
-                    print(f"Direct URL error: {e}")
-                    return None, None, None
-        
-        # Search on YouTube first
-        if search_platform == 'youtube':
-            with youtube_dl.YoutubeDL(YDL_OPTIONS) as ydl:
-                try:
-                    search_query = f"ytsearch1:{query}"
-                    info = ydl.extract_info(search_query, download=False)
-                    if info and 'entries' in info and info['entries']:
-                        info = info['entries'][0]
+                        return title, url, 'youtube'
+        except Exception as e:
+            print(f"YouTube extraction error: {e}")
+        return None, None, None
+
+    async def extract_soundcloud(self, query):
+        """Extract audio from SoundCloud URL or search"""
+        try:
+            with youtube_dl.YoutubeDL(YDL_OPTIONS_SOUNDCLOUD) as ydl:
+                # Check if it's a SoundCloud URL
+                if re.match(r'^https?://(www\.)?soundcloud\.com', query):
+                    info = ydl.extract_info(query, download=False)
+                    if info:
                         title = info.get('title', 'Unknown')
                         url = info.get('url')
-                        
                         if not url and 'formats' in info:
                             for f in info['formats']:
                                 if f.get('acodec') != 'none':
                                     url = f['url']
                                     break
-                        
                         if url:
-                            return title, url, 'youtube'
-                except Exception as e:
-                    print(f"YouTube search error: {e}")
-            
-            # If YouTube fails, try SoundCloud
-            return await self.search_soundcloud(query)
+                            return title, url, 'soundcloud'
+                
+                # Search on SoundCloud
+                search_query = f"scsearch1:{query}"
+                info = ydl.extract_info(search_query, download=False)
+                if info and 'entries' in info and info['entries']:
+                    entry = info['entries'][0]
+                    title = entry.get('title', 'Unknown')
+                    url = entry.get('url')
+                    if not url and 'formats' in entry:
+                        for f in entry['formats']:
+                            if f.get('acodec') != 'none':
+                                url = f['url']
+                                break
+                    if url:
+                        return title, url, 'soundcloud'
+        except Exception as e:
+            print(f"SoundCloud extraction error: {e}")
+        return None, None, None
+
+    async def get_audio(self, query):
+        """Try to get audio from YouTube or SoundCloud"""
+        
+        # Try YouTube first
+        title, url, platform = await self.extract_youtube(query)
+        if title and url:
+            return title, url, platform
+        
+        # Try SoundCloud if YouTube fails
+        title, url, platform = await self.extract_soundcloud(query)
+        if title and url:
+            return title, url, platform
         
         return None, None, None
 
@@ -288,13 +307,13 @@ class Music(commands.Cog):
         if not query:
             embed = discord.Embed(
                 title="Play Music",
-                description="```\n,,play <song name> - Search and play\n,,play <URL> - Play from link\n\nSupported Platforms:\n✓ YouTube\n✓ SoundCloud\n```",
+                description="```\n,,play <song name> - Search and play\n,,play <URL> - Play from link\n\nExamples:\n,,play Deftones Sextape\n,,play https://youtu.be/f0pdwd0miqs\n,,play https://soundcloud.com/artist/song\n```",
                 color=0x2d8a4e
             )
-            return await ctx.send(embed=embed, ephemeral=True, delete_after=15)
+            return await ctx.send(embed=embed)
         
         if not ctx.author.voice:
-            await ctx.send("Join a voice channel first.", ephemeral=True, delete_after=5)
+            await ctx.send("Join a voice channel first.")
             return
         
         voice_client = ctx.voice_client
@@ -302,19 +321,17 @@ class Music(commands.Cog):
             voice_client = await ctx.author.voice.channel.connect()
         
         if ctx.author.voice.channel != voice_client.channel:
-            await ctx.send("You're not in the bot's voice channel.", ephemeral=True, delete_after=5)
+            await ctx.send("You're not in the bot's voice channel.")
             return
         
         searching = await ctx.send("🔍 Searching...")
         
-        # Try YouTube first, then SoundCloud
-        title, url, platform = await self.get_audio(query, 'youtube')
+        title, url, platform = await self.get_audio(query)
         
-        # If not found, show fallback options
         if not title or not url:
             embed = discord.Embed(
-                title="❌ Could Not Find Song",
-                description=f"No results found for **{query}**\n\nTry using a direct URL or search on these platforms:",
+                title="Could Not Find Song",
+                description=f"No results found for **{query}**\n\nTry:\n• Using a direct YouTube or SoundCloud URL\n• Checking the song name spelling\n• Using a different search term",
                 color=0xe74c3c
             )
             view = SearchFallbackView(query)
@@ -340,10 +357,10 @@ class Music(commands.Cog):
     async def play_youtube(self, ctx, *, query: str = None):
         """Force search on YouTube only"""
         if not query:
-            return await ctx.send("Usage: `,,playyt <song name or URL>`", ephemeral=True)
+            return await ctx.send("Usage: `,,playyt <song name or URL>`")
         
         if not ctx.author.voice:
-            await ctx.send("Join a voice channel first.", ephemeral=True, delete_after=5)
+            await ctx.send("Join a voice channel first.")
             return
         
         voice_client = ctx.voice_client
@@ -352,15 +369,10 @@ class Music(commands.Cog):
         
         searching = await ctx.send("🔍 Searching YouTube...")
         
-        title, url, platform = await self.get_audio(query, 'youtube')
+        title, url, platform = await self.extract_youtube(query)
         
         if not title or not url:
-            embed = discord.Embed(
-                title="❌ Could Not Find Song on YouTube",
-                description=f"No results found for **{query}**\n\nTry using `,,play` for SoundCloud fallback.",
-                color=0xe74c3c
-            )
-            await searching.edit(content=None, embed=embed)
+            await searching.edit(content=f"❌ No results found on YouTube for: **{query}**")
             return
         
         player = self.players.get(ctx.guild.id)
@@ -380,10 +392,10 @@ class Music(commands.Cog):
     async def play_soundcloud(self, ctx, *, query: str = None):
         """Force search on SoundCloud only"""
         if not query:
-            return await ctx.send("Usage: `,,playsc <song name or URL>`", ephemeral=True)
+            return await ctx.send("Usage: `,,playsc <song name or URL>`")
         
         if not ctx.author.voice:
-            await ctx.send("Join a voice channel first.", ephemeral=True, delete_after=5)
+            await ctx.send("Join a voice channel first.")
             return
         
         voice_client = ctx.voice_client
@@ -392,15 +404,10 @@ class Music(commands.Cog):
         
         searching = await ctx.send("🎵 Searching SoundCloud...")
         
-        title, url, platform = await self.search_soundcloud(query)
+        title, url, platform = await self.extract_soundcloud(query)
         
         if not title or not url:
-            embed = discord.Embed(
-                title="❌ Could Not Find Song on SoundCloud",
-                description=f"No results found for **{query}**\n\nTry using `,,play` for YouTube search.",
-                color=0xe74c3c
-            )
-            await searching.edit(content=None, embed=embed)
+            await searching.edit(content=f"❌ No results found on SoundCloud for: **{query}**")
             return
         
         player = self.players.get(ctx.guild.id)
@@ -423,88 +430,78 @@ class Music(commands.Cog):
                 self.players[ctx.guild.id].queue.clear()
                 del self.players[ctx.guild.id]
             await ctx.voice_client.disconnect()
-            await ctx.send("Stopped.", delete_after=3)
+            await ctx.send("Stopped.")
 
     @commands.command(name="pause")
     async def pause(self, ctx):
         if ctx.voice_client and ctx.voice_client.is_playing():
             ctx.voice_client.pause()
-            await ctx.send("Paused.", delete_after=3)
+            await ctx.send("Paused.")
 
     @commands.command(name="resume")
     async def resume(self, ctx):
         if ctx.voice_client and ctx.voice_client.is_paused():
             ctx.voice_client.resume()
-            await ctx.send("Resumed.", delete_after=3)
+            await ctx.send("Resumed.")
 
     @commands.command(name="skip")
     async def skip(self, ctx):
         if ctx.voice_client and ctx.voice_client.is_playing():
             ctx.voice_client.stop()
-            await ctx.send("Skipped.", delete_after=3)
+            await ctx.send("Skipped.")
 
     @commands.command(name="queue", aliases=["q"])
     async def queue(self, ctx):
         player = self.players.get(ctx.guild.id)
         if not player or not player.queue:
-            await ctx.send("Queue is empty.", ephemeral=True, delete_after=3)
+            await ctx.send("Queue is empty.")
             return
         
         queue_list = [f"{i+1}. {title[:50]}" for i, (title, _, _) in enumerate(player.queue[:10])]
         if len(player.queue) > 10:
             queue_list.append(f"... + {len(player.queue) - 10} more")
         
-        embed = discord.Embed(
-            title="Music Queue",
-            description="\n".join(queue_list),
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True, delete_after=15)
+        embed = discord.Embed(title="Music Queue", description="\n".join(queue_list), color=0x2d8a4e)
+        await ctx.send(embed=embed)
 
-    @commands.command(name="np", aliases=["nowplaying"])
+    @commands.command(name="np")
     async def now_playing(self, ctx):
         player = self.players.get(ctx.guild.id)
         if not player or not player.current:
-            await ctx.send("Nothing playing.", ephemeral=True, delete_after=3)
+            await ctx.send("Nothing playing.")
             return
         
         title, _, requester = player.current
-        embed = discord.Embed(
-            title="Now Playing",
-            description=f"**{title}**\nRequested by: {requester}",
-            color=0x2d8a4e,
-            timestamp=datetime.utcnow()
-        )
-        await ctx.send(embed=embed, ephemeral=True, delete_after=15)
+        embed = discord.Embed(title="Now Playing", description=f"**{title}**\nRequested by: {requester}", color=0x2d8a4e)
+        await ctx.send(embed=embed)
 
     @commands.command(name="loop")
     async def loop(self, ctx):
         player = self.players.get(ctx.guild.id)
         if not player or not player.current:
-            await ctx.send("Nothing playing.", ephemeral=True, delete_after=3)
+            await ctx.send("Nothing playing.")
             return
         
         player.loop = not player.loop
-        status = "ON" if player.loop else "OFF"
-        await ctx.send(f"Loop {status}", delete_after=3)
+        await ctx.send(f"Loop {'ON' if player.loop else 'OFF'}")
 
     @commands.command(name="volume", aliases=["vol"])
     async def volume(self, ctx, level: int = None):
         if not ctx.voice_client or not ctx.voice_client.source:
-            await ctx.send("Nothing playing.", ephemeral=True, delete_after=3)
+            await ctx.send("Nothing playing.")
             return
         
         if level is None:
             current = int(ctx.voice_client.source.volume * 100)
-            await ctx.send(f"Volume: {current}%", ephemeral=True, delete_after=3)
+            await ctx.send(f"Volume: {current}%")
             return
         
         if level < 0 or level > 100:
-            await ctx.send("Volume must be 0-100.", ephemeral=True, delete_after=3)
+            await ctx.send("Volume must be 0-100.")
             return
         
         ctx.voice_client.source.volume = level / 100
-        await ctx.send(f"Volume: {level}%", delete_after=3)
+        await ctx.send(f"Volume: {level}%")
 
 
 async def setup(bot):
