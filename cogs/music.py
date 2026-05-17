@@ -662,7 +662,7 @@ class Music(commands.Cog):
         player.shuffle_queue()
         await ctx.send("Queue shuffled.")
 
-    @commands.hybrid_command(name="clear")
+    @commands.hybrid_command(name="clr")
     async def clear(self, ctx):
         """Clear the queue"""
         player = self.get_player(ctx)
