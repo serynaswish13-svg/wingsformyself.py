@@ -115,6 +115,8 @@ BASE = r"""
         .badge { display:inline-block; padding:0.2rem 0.6rem; border-radius:12px; font-size:0.75rem; font-weight:600; background:var(--light); color:var(--accent); }
         .wl-badge { background:var(--accent); color:white; }
         .bl-badge { background:var(--red); color:white; }
+        .faq-q { font-weight:700; color:var(--accent); margin-bottom:0.3rem; }
+        .faq-a { color:var(--muted); margin-bottom:1rem; margin-left:1rem; }
         @media(max-width:768px){ .landing h1{font-size:1.8rem;} }
     </style>
 </head>
@@ -123,6 +125,8 @@ BASE = r"""
         <a href="/" class="logo">🍃 Wings<span>ForMyself</span></a>
         <a href="/commands" class="{{ active_commands }}">Commands</a>
         <a href="/about" class="{{ active_about }}">About</a>
+        <a href="/faq" class="{{ active_faq }}">FAQ</a>
+        <a href="/other" class="{{ active_other }}">Other</a>
         <a href="/invite" class="{{ active_invite }}">Add to Server</a>
         {% if user %}
         <a href="/dashboard" class="{{ active_dash }}">My Servers</a>
@@ -161,6 +165,8 @@ def render(active, content, user=None):
     return render_template_string(BASE,
         active_commands="active" if active=="commands" else "",
         active_about="active" if active=="about" else "",
+        active_faq="active" if active=="faq" else "",
+        active_other="active" if active=="other" else "",
         active_invite="active" if active=="invite" else "",
         active_dash="active" if active=="dashboard" else "",
         active_custom="active" if active=="customize" else "",
@@ -212,7 +218,7 @@ def commands_page():
         "Economy": [("bal","Balance"),("daily","Daily"),("work","Work"),("deposit/withdraw","Bank"),("give","Give coins"),("rob","Rob")],
         "Leveling": [("rank","Rank"),("lb","Leaderboard"),("lc","Level config")],
         "Music": [("play","Play from YouTube/SoundCloud"),("stop","Stop music"),("pause","Pause"),("resume","Resume"),("skip","Skip"),("queue","Show queue"),("np","Now playing"),("loop","Toggle loop"),("volume","Set volume")],
-        "Automod": [("wll add","Whitelist user/role/channel"),("bl add","Blacklist user/role/channel"),("wl list","List whitelisted"),("bl list","List blacklisted")],
+        "Automod": [("wl add","Whitelist user/role/channel"),("bl add","Blacklist user/role/channel"),("wl list","List whitelisted"),("bl list","List blacklisted")],
         "Utility": [("ping","Latency"),("afk","AFK"),("dashboard","Web panel"),("snipe","Snipe deleted"),("remind","Set reminder")],
     }
     html = ""
@@ -230,6 +236,74 @@ def about_page():
     <div class="card"><h2>What is WingsForMyself?</h2><p>A powerful Discord bot by <strong>@l_tters</strong> — moderation, leveling, economy, voice, automod, and a full web dashboard.</p></div>
     <div class="card"><h2>Support</h2><p>Server: <a href="https://discord.gg/xtcy" class="btn btn-primary btn-sm">Join</a></p><p>Contact: <strong>@l_tters</strong></p></div>
     """, get_user())
+
+# ========== FAQ PAGE ==========
+def faq_page():
+    faq_items = [
+        ("How do I invite the bot?", "Use the `Add to Server` button on the top bar, or click [here](https://discord.com/oauth2/authorize?client_id=YOUR_ID&permissions=8&scope=bot%20applications.commands)."),
+        ("What permissions does the bot need?", "Administrator permission is recommended for full functionality, but you can manually grant `Manage Server`, `Manage Roles`, `Manage Channels`, `Kick/Ban Members`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `Connect`, `Speak`, `Mute Members`, `Deafen Members`, `Move Members`, `Manage Webhooks`, `Manage Emojis & Stickers`, `View Audit Log`, and `Moderate Members`."),
+        ("How do I set up the music system?", "Join a voice channel and use `,,play <song name or URL>`. The bot will automatically join and play. Use `,,stop` to disconnect."),
+        ("How do I set a custom prefix?", "Use `,,settings prefix <new_prefix>` (admin only). Example: `,,settings prefix !`"),
+        ("The bot is ignoring commands in certain channels?", "Check that the channel is not blacklisted for automod, or that the bot has `Send Messages` permission in that channel."),
+        ("How do I enable welcome/goodbye messages?", "Use `,,welcome channel #channel` and `,,welcome message <text>` (or `,,farewell` for goodbye)."),
+        ("Why isn't leveling working?", "Ensure leveling is enabled with `,,level config toggle`. Also check that the XP cooldown (default 60s) is respected."),
+        ("Can I set up reaction roles?", "Yes! Send a message, then use `,,rr <message_id> :emoji: @role`."),
+        ("How do I report a bug?", "Join our support server (link in footer) and open a ticket, or DM @l_tters."),
+        ("Is there a dashboard?", "Yes! Login with Discord at the top right to access per‑server configuration, modlogs, blacklist management, and more."),
+    ]
+    html = '<h1>Frequently Asked Questions</h1><p class="subtitle">Common questions and answers about WingsForMyself</p>'
+    for q, a in faq_items:
+        html += f'<div class="card"><div class="faq-q">❓ {q}</div><div class="faq-a">📌 {a}</div></div>'
+    return render("faq", html, get_user())
+
+# ========== OTHER / RESOURCES PAGE ==========
+def other_page():
+    html = """
+    <h1>Other Resources</h1>
+    <p class="subtitle">Useful links, documentation, and extra features</p>
+
+    <div class="card">
+        <h2>📚 Documentation</h2>
+        <ul style="margin-left:1.5rem;">
+            <li><a href="/commands">Full Command List</a> – All available commands with examples.</li>
+            <li><a href="https://discord.gg/xtcy">Support Server</a> – Get help, suggest features, or report issues.</li>
+            <li><a href="/about">About the Bot</a> – Creator info and bot philosophy.</li>
+        </ul>
+    </div>
+
+    <div class="card">
+        <h2>🎨 Customization</h2>
+        <p>Use the web dashboard (login required) to configure per‑server settings:</p>
+        <ul style="margin-left:1.5rem;">
+            <li>Change prefix</li>
+            <li>Set up welcome/goodbye/boost messages</li>
+            <li>Configure leveling (XP per message, cooldown, level‑up channel)</li>
+            <li>Manage auto‑mod filters (NSFW, spam, caps, links, invites, blacklist)</li>
+            <li>Whitelist/Blacklist users, roles, or channels</li>
+            <li>Vanity role system (grant roles based on presence keywords)</li>
+            <li>Send custom embeds</li>
+        </ul>
+    </div>
+
+    <div class="card">
+        <h2>🛠️ Bot Status</h2>
+        <p>You can check the bot's current status and uptime on the <a href="/">home page</a> after logging in.</p>
+        <p>Health endpoints: <code>/health</code> (returns OK) and <code>/ping</code> (returns PONG).</p>
+    </div>
+
+    <div class="card">
+        <h2>📢 Changelog / Updates</h2>
+        <ul style="margin-left:1.5rem;">
+            <li><strong>v1.5.0</strong> – Added FAQ and Other pages to the dashboard.</li>
+            <li><strong>v1.4.0</strong> – Full whitelist/blacklist management in dashboard.</li>
+            <li><strong>v1.3.0</strong> – Smart search for music commands (handles typos).</li>
+            <li><strong>v1.2.0</strong> – Vanity role system and reaction roles.</li>
+            <li><strong>v1.1.0</strong> – Web dashboard with per‑server management.</li>
+            <li><strong>v1.0.0</strong> – Initial release with moderation, music, economy, leveling, and voice systems.</li>
+        </ul>
+    </div>
+    """
+    return render("other", html, get_user())
 
 # ========== INVITE PAGE ==========
 def invite_page():
@@ -609,6 +683,14 @@ def commands_route():
 @app.route('/about')
 def about_route():
     return about_page()
+
+@app.route('/faq')
+def faq_route():
+    return faq_page()
+
+@app.route('/other')
+def other_route():
+    return other_page()
 
 @app.route('/invite')
 def invite_route():
