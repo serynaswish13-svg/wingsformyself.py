@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 from systems.database import Database
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, List, Dict, Any  # Added List import
 import asyncio
 
 # Try to import Colors, fallback if not available
@@ -25,7 +25,7 @@ class Events(commands.Cog):
         self._voice_session_cache: Dict[str, Any] = {}  # Cache for active voice sessions
         self._message_edit_buffer: Dict[int, Dict] = {}  # Buffer for message edits
         self._batch_lock = asyncio.Lock()
-        
+
     async def cog_load(self):
         """Called when cog is loaded"""
         print("✅ Events cog loaded")
