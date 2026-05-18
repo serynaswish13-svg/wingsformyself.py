@@ -30,14 +30,15 @@ FFMPEG_OPTIONS = {
 
 # ========== YT-DLP CONFIGS ==========
 YDL_YOUTUBE = {
-    'format': 'bestaudio/best',
+    'format': 'bestaudio[ext=m4a]/bestaudio/best',
     'quiet': True,
     'no_warnings': True,
     'ignoreerrors': True,
     'cookiefile': COOKIES_PATH if COOKIES_AVAILABLE else None,
+    'extract_flat': False,
     'extractor_args': {
         'youtube': {
-            'player_client': ['android', 'ios'],
+            'player_client': ['android', 'ios', 'web'],
             'skip': ['webpage'],
         }
     }
@@ -486,15 +487,22 @@ class Music(commands.Cog):
         print(f"[ MUSIC ] 🍪 Cookies: {'✅' if COOKIES_AVAILABLE else '❌'}")
 
     def _get_best_audio_url(self, info: Dict) -> Optional[str]:
-        """Extract best audio URL from info dict"""
+        """Extract best audio URL from info dict with fallbacks"""
+        # Direct url if present
         if 'url' in info:
             return info['url']
         
+        # Prefer formats with audio only and good codec
         if 'formats' in info:
+            # Priority order: m4a (best), webm (good), any audio
+            for f in info['formats']:
+                if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
+                    if f.get('ext') == 'm4a':
+                        return f['url']
             for f in info['formats']:
                 if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
                     return f['url']
-            
+            # Last resort: any format with audio
             for f in info['formats']:
                 if f.get('acodec') != 'none':
                     return f['url']
