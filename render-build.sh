@@ -5,16 +5,20 @@ echo "=========================================="
 echo "📦 Downloading static FFmpeg..."
 echo "=========================================="
 
-# Download static FFmpeg binary (no apt-get, no root needed)
-curl -L https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz | tar -xJ
+# Create the directory in your project's working directory
+mkdir -p $HOME/bin
 
-# Find the extracted folder (name changes with version)
-FFMPEG_DIR=$(find . -maxdepth 1 -type d -name "ffmpeg-*-static" | head -1)
+# Download and extract into that directory
+curl -L https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz | tar -xJ -C $HOME/bin
+
+# Find the extracted folder
+FFMPEG_DIR=$(find $HOME/bin -maxdepth 1 -type d -name "ffmpeg-*-static" | head -1)
 
 if [ -n "$FFMPEG_DIR" ]; then
-    # Copy ffmpeg binary to a location in PATH (Render has /usr/local/bin writable)
-    cp "$FFMPEG_DIR/ffmpeg" /usr/local/bin/
-    chmod +x /usr/local/bin/ffmpeg
+    # Move the binary to $HOME/bin
+    mv "$FFMPEG_DIR/ffmpeg" $HOME/bin/
+    chmod +x $HOME/bin/ffmpeg
+    export PATH="$HOME/bin:$PATH"
     echo "✅ FFmpeg installed at $(which ffmpeg)"
     ffmpeg -version | head -1
 else
