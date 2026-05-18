@@ -3,7 +3,7 @@ import sys
 import time
 import traceback
 import asyncio
-import multiprocessing  # <-- ADD THIS
+import multiprocessing
 from typing import Dict, Set, Optional, Any
 from dotenv import load_dotenv
 
@@ -58,19 +58,67 @@ class WingsForMyself(commands.Bot):
             return ",,"
 
     async def setup_hook(self):
-        from systems.database import Database
-        from systems.logging import LoggingSystem
-
         print("\n" + "="*50)
         print("🔧 Loading cogs...")
         print("="*50)
 
-        self.db = Database()
-        await self.db.setup()
+        # ========== DIAGNOSTIC STEPS ==========
+        print("[1] Importing Database...")
+        try:
+            from systems.database import Database
+            print("[2] Database imported successfully")
+        except Exception as e:
+            print(f"[ERROR] Failed to import Database: {e}")
+            traceback.print_exc()
+            return
 
-        self.logging = LoggingSystem(self)
-        await self.logging.setup()
+        print("[3] Creating Database instance...")
+        try:
+            self.db = Database()
+            print("[4] Database instance created")
+        except Exception as e:
+            print(f"[ERROR] Failed to create Database instance: {e}")
+            traceback.print_exc()
+            return
 
+        print("[5] Running db.setup()...")
+        try:
+            await self.db.setup()
+            print("[6] db.setup() completed")
+        except Exception as e:
+            print(f"[ERROR] db.setup() failed: {e}")
+            traceback.print_exc()
+            return
+
+        print("[7] Importing LoggingSystem...")
+        try:
+            from systems.logging import LoggingSystem
+            print("[8] LoggingSystem imported")
+        except Exception as e:
+            print(f"[ERROR] Failed to import LoggingSystem: {e}")
+            traceback.print_exc()
+            return
+
+        print("[9] Creating LoggingSystem instance...")
+        try:
+            self.logging = LoggingSystem(self)
+            print("[10] LoggingSystem instance created")
+        except Exception as e:
+            print(f"[ERROR] Failed to create LoggingSystem: {e}")
+            traceback.print_exc()
+            return
+
+        print("[11] Running logging.setup()...")
+        try:
+            await self.logging.setup()
+            print("[12] logging.setup() completed")
+        except Exception as e:
+            print(f"[ERROR] logging.setup() failed: {e}")
+            traceback.print_exc()
+            # Continue even if logging fails
+            print("[WARN] Continuing without logging...")
+
+        # ========== COG LIST ==========
         cogs = [
             "cogs.errors",
             "cogs.events",
@@ -100,10 +148,12 @@ class WingsForMyself(commands.Bot):
         loaded_count = 0
         failed_cogs = []
 
+        print("[13] Starting to load cogs...")
         for cog in cogs:
             try:
                 if cog in self.extensions:
                     continue
+                print(f"⏳ Loading {cog}...")
                 await self.load_extension(cog)
                 loaded_count += 1
                 print(f"✅ {cog}")
@@ -114,6 +164,7 @@ class WingsForMyself(commands.Bot):
                 failed_cogs.append(cog)
             except Exception as e:
                 print(f"❌ {cog}: {type(e).__name__}: {e}")
+                traceback.print_exc()
                 failed_cogs.append(cog)
                 if self.logging:
                     await self.logging.log_error("cog_load", e, cog)
@@ -124,6 +175,7 @@ class WingsForMyself(commands.Bot):
         print(f"✅ Total commands: {len(self.commands)}")
         print("="*50 + "\n")
 
+        # Sync slash commands
         try:
             await asyncio.wait_for(self.tree.sync(), timeout=30.0)
             print("✅ Slash commands synced\n")
@@ -132,18 +184,16 @@ class WingsForMyself(commands.Bot):
         except Exception as e:
             print(f"⚠️ Slash command sync failed: {e}\n")
 
-        # ========== START DASHBOARD IN A SEPARATE PROCESS ==========
+        # Start dashboard in separate process
         try:
             from dashboard import run_dashboard
-            # Use multiprocessing (NOT threading) to avoid event loop issues
             dashboard_process = multiprocessing.Process(
                 target=run_dashboard,
                 args=(self,),
                 name="DashboardProcess"
             )
-            dashboard_process.daemon = True   # Clean up when main process exits
+            dashboard_process.daemon = True
             dashboard_process.start()
-            # Give the process a moment to bind the port
             await asyncio.sleep(2)
             print("🌐 Dashboard process started\n")
         except ImportError:

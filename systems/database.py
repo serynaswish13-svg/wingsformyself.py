@@ -65,7 +65,7 @@ class Database:
             try:
                 conn = await self.get_connection()
                 
-                # Create all tables (full schema from your original)
+                # Create all tables (full schema)
                 schema = """
                 -- ========== GUILD CONFIGURATION ==========
                 CREATE TABLE IF NOT EXISTS guild_config (
@@ -628,8 +628,8 @@ class Database:
                 await conn.executescript(schema)
                 await conn.commit()
                 
-                # Verify database is working
-                await self._verify_database()
+                # ❌ VERIFICATION DISABLED – it was causing a hang
+                # await self._verify_database()
                 
                 print("✅ Database schema setup complete")
                 print(f"📁 Database path: {DATABASE_PATH}")
@@ -639,21 +639,13 @@ class Database:
                 raise
 
     async def _verify_database(self) -> None:
-        """Verify database is functional"""
-        try:
-            result = await self.fetchone("SELECT 1 as test")
-            if not result or result['test'] != 1:
-                raise Exception("Database verification failed")
-        except Exception as e:
-            print(f"⚠️ Database verification warning: {e}")
+        """Verify database is functional (currently disabled)"""
+        # This method is kept but not called to avoid hangs
+        pass
 
-    # ========== FIXED CORE METHODS ==========
+    # ========== CORE METHODS (unchanged) ==========
     
     async def execute(self, query: str, params: Union[tuple, dict, None] = None) -> aiosqlite.Cursor:
-        """
-        Execute a query and return cursor.
-        FIXED: Proper parameter handling and error management
-        """
         async with self._lock:
             try:
                 conn = await self.get_connection()
@@ -670,19 +662,12 @@ class Database:
                 raise
 
     async def fetchone(self, query: str, params: Union[tuple, dict, None] = None, use_cache: bool = False) -> Optional[Dict[str, Any]]:
-        """
-        Fetch one row from database.
-        FIXED: Now returns dict instead of Row object for easier use
-        FIXED: Added optional caching
-        """
-        # Check cache if enabled
         if use_cache:
             cache_key = f"{query}:{str(params)}"
             if cache_key in self._cache:
                 result, timestamp = self._cache[cache_key]
                 if time.time() - timestamp < self._cache_ttl:
                     return result
-        
         async with self._lock:
             try:
                 conn = await self.get_connection()
@@ -692,40 +677,25 @@ class Database:
                     cursor = await conn.execute(query, params)
                 else:
                     cursor = await conn.execute(query, params or ())
-                
                 row = await cursor.fetchone()
-                
-                # Convert to dict for easier access
                 result = dict(row) if row else None
-                
-                # Cache if enabled
                 if use_cache and result:
                     cache_key = f"{query}:{str(params)}"
                     self._cache[cache_key] = (result, time.time())
-                    
-                    # Clean old cache entries
                     if len(self._cache) > 100:
                         self._clean_cache()
-                
                 return result
-                
             except Exception as e:
                 print(f"Database fetchone error: {e}\nQuery: {query}")
                 raise
 
     async def fetchall(self, query: str, params: Union[tuple, dict, None] = None, use_cache: bool = False) -> List[Dict[str, Any]]:
-        """
-        Fetch all rows from database.
-        FIXED: Now returns list of dicts instead of Row objects
-        """
-        # Check cache if enabled
         if use_cache:
             cache_key = f"{query}:{str(params)}"
             if cache_key in self._cache:
                 result, timestamp = self._cache[cache_key]
                 if time.time() - timestamp < self._cache_ttl:
                     return result
-        
         async with self._lock:
             try:
                 conn = await self.get_connection()
@@ -735,104 +705,61 @@ class Database:
                     cursor = await conn.execute(query, params)
                 else:
                     cursor = await conn.execute(query, params or ())
-                
                 rows = await cursor.fetchall()
-                
-                # Convert to list of dicts
                 result = [dict(row) for row in rows]
-                
-                # Cache if enabled
                 if use_cache and result:
                     cache_key = f"{query}:{str(params)}"
                     self._cache[cache_key] = (result, time.time())
-                    
-                    # Clean old cache entries
                     if len(self._cache) > 100:
                         self._clean_cache()
-                
                 return result
-                
             except Exception as e:
                 print(f"Database fetchall error: {e}\nQuery: {query}")
                 raise
 
     async def fetchval(self, query: str, params: Union[tuple, dict, None] = None) -> Any:
-        """
-        Fetch a single value from database.
-        NEW METHOD: Returns first column of first row
-        """
         row = await self.fetchone(query, params)
         if row:
-            # Get first value
             return next(iter(row.values())) if row else None
         return None
 
     async def insert(self, table: str, data: Dict[str, Any]) -> int:
-        """
-        Insert a row and return last row ID.
-        NEW HELPER METHOD
-        """
         columns = ', '.join(data.keys())
         placeholders = ', '.join(['?' for _ in data])
         query = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
-        
         cursor = await self.execute(query, tuple(data.values()))
         return cursor.lastrowid
 
     async def update(self, table: str, data: Dict[str, Any], where: str, where_params: Union[tuple, None] = None) -> int:
-        """
-        Update rows and return number affected.
-        NEW HELPER METHOD
-        """
         set_clause = ', '.join([f"{k}=?" for k in data.keys()])
         query = f"UPDATE {table} SET {set_clause} WHERE {where}"
-        
         params = tuple(data.values())
         if where_params:
             params += where_params
-        
         cursor = await self.execute(query, params)
         return cursor.rowcount
 
     async def delete(self, table: str, where: str, params: Union[tuple, None] = None) -> int:
-        """
-        Delete rows and return number affected.
-        NEW HELPER METHOD
-        """
         query = f"DELETE FROM {table} WHERE {where}"
         cursor = await self.execute(query, params or ())
         return cursor.rowcount
 
     async def exists(self, table: str, where: str, params: Union[tuple, None] = None) -> bool:
-        """
-        Check if a row exists.
-        NEW HELPER METHOD
-        """
         query = f"SELECT 1 FROM {table} WHERE {where} LIMIT 1"
         result = await self.fetchone(query, params)
         return result is not None
 
     async def count(self, table: str, where: str = "1=1", params: Union[tuple, None] = None) -> int:
-        """
-        Count rows in table.
-        NEW HELPER METHOD
-        """
         query = f"SELECT COUNT(*) as count FROM {table} WHERE {where}"
         result = await self.fetchone(query, params)
         return result['count'] if result else 0
 
     async def bulk_insert(self, table: str, data_list: List[Dict[str, Any]]) -> int:
-        """
-        Insert multiple rows efficiently.
-        NEW HELPER METHOD for batch operations
-        """
         if not data_list:
             return 0
-        
         columns = ', '.join(data_list[0].keys())
         placeholders = ', '.join(['?' for _ in data_list[0].keys()])
         query = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
-        
         async with self._lock:
             conn = await self.get_connection()
             try:
@@ -848,14 +775,12 @@ class Database:
                 raise
 
     def _clean_cache(self) -> None:
-        """Remove expired cache entries"""
         now = time.time()
         expired = [k for k, (_, ts) in self._cache.items() if now - ts > self._cache_ttl]
         for k in expired:
             del self._cache[k]
 
     async def close(self) -> None:
-        """Close database connection properly"""
         async with self._lock:
             if self._connection:
                 await self._connection.close()
@@ -864,23 +789,14 @@ class Database:
             self._cache.clear()
             print("✅ Database connection closed")
 
-    # ========== BACKWARD COMPATIBILITY METHODS ==========
-    
     async def fetch(self, query: str, params: Union[tuple, None] = None) -> Optional[Dict[str, Any]]:
-        """
-        DEPRECATED: Use fetchone() instead.
-        Kept for backward compatibility with existing code.
-        """
         return await self.fetchone(query, params)
 
     async def fetch_row(self, query: str, params: Union[tuple, None] = None) -> Optional[Dict[str, Any]]:
-        """Alias for fetchone()"""
         return await self.fetchone(query, params)
 
 
-# ========== HELPER FUNCTION ==========
 async def get_db() -> Database:
-    """Get database instance (useful for dependency injection)"""
     db = Database()
     await db.setup()
     return db
