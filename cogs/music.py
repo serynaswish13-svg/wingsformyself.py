@@ -19,7 +19,7 @@ COOKIES_AVAILABLE = os.path.exists(COOKIES_PATH)
 if COOKIES_AVAILABLE:
     print(f"[ MUSIC ] ✅ Cookies loaded from {COOKIES_PATH}")
 else:
-    print(f"[ MUSIC ] ⚠️ No cookies file found - YouTube may be unreliable")
+    print(f"[ MUSIC ] ⚠️ No cookies file found. YouTube may block requests.")
 
 # ========== FFMPEG OPTIONS ==========
 FFMPEG_OPTIONS = {
@@ -27,10 +27,8 @@ FFMPEG_OPTIONS = {
     'options': '-vn -bufsize 64k -loglevel quiet'
 }
 
-# ========== YT-DLP CONFIGS ==========
-# Simplified, works for YouTube and direct URLs
-YDL_BASE = {
-    'format': 'bestaudio/best',
+# ========== YT-DLP CONFIG – FORCED RELIABLE FORMAT ==========
+YDL_COMMON = {
     'quiet': True,
     'no_warnings': True,
     'ignoreerrors': True,
@@ -38,18 +36,21 @@ YDL_BASE = {
     'extract_flat': False,
 }
 
+# Force format 140 (m4a audio) which almost always works.
+# Fallback to bestaudio if 140 not available.
 YDL_YOUTUBE = {
-    **YDL_BASE,
+    **YDL_COMMON,
+    'format': '140/bestaudio',
     'extractor_args': {
         'youtube': {
             'player_client': ['android', 'ios'],
-            'skip': ['webpage'],
         }
     }
 }
 
 YDL_SOUNDCLOUD = {
-    **YDL_BASE,
+    **YDL_COMMON,
+    'format': 'bestaudio/best',
     'cookiefile': None,
 }
 
@@ -393,12 +394,19 @@ class Music(commands.Cog):
         print(f"[ MUSIC ] 🍪 Cookies: {'✅' if COOKIES_AVAILABLE else '❌'}")
 
     def _get_best_audio_url(self, info: Dict) -> Optional[str]:
+        """Extract direct audio URL. Prefer format 140 (m4a), then any audio."""
         if 'url' in info:
             return info['url']
         if 'formats' in info:
+            # First look for format 140 (m4a audio)
+            for f in info['formats']:
+                if f.get('format_id') == '140' and f.get('acodec') != 'none':
+                    return f['url']
+            # Then any audio-only format
             for f in info['formats']:
                 if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
                     return f['url']
+            # Last resort: any format with audio
             for f in info['formats']:
                 if f.get('acodec') != 'none':
                     return f['url']
