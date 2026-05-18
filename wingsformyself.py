@@ -2,8 +2,8 @@ import os
 import sys
 import time
 import traceback
-import threading
 import asyncio
+import multiprocessing  # <-- ADD THIS
 from typing import Dict, Set, Optional, Any
 from dotenv import load_dotenv
 
@@ -132,17 +132,20 @@ class WingsForMyself(commands.Bot):
         except Exception as e:
             print(f"⚠️ Slash command sync failed: {e}\n")
 
-        # Start dashboard – it now handles health checks on the correct port
+        # ========== START DASHBOARD IN A SEPARATE PROCESS ==========
         try:
             from dashboard import run_dashboard
-            dashboard_thread = threading.Thread(
+            # Use multiprocessing (NOT threading) to avoid event loop issues
+            dashboard_process = multiprocessing.Process(
                 target=run_dashboard,
                 args=(self,),
-                daemon=True,
-                name="DashboardThread"
+                name="DashboardProcess"
             )
-            dashboard_thread.start()
-            print("🌐 Dashboard started\n")
+            dashboard_process.daemon = True   # Clean up when main process exits
+            dashboard_process.start()
+            # Give the process a moment to bind the port
+            await asyncio.sleep(2)
+            print("🌐 Dashboard process started\n")
         except ImportError:
             print("⚠️ Dashboard module not found\n")
         except Exception as e:
@@ -233,6 +236,9 @@ if __name__ == "__main__":
     print("\n" + "="*50)
     print("🚀 Starting WingsForMyself")
     print("="*50 + "\n")
+
+    # Required for multiprocessing on some platforms
+    multiprocessing.freeze_support()
 
     token = os.getenv("BOT_TOKEN")
     if not token:
