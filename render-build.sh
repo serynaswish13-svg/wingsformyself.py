@@ -5,26 +5,23 @@ echo "=========================================="
 echo "📦 Downloading static FFmpeg..."
 echo "=========================================="
 
-# Create the directory in your project's working directory
+# Use a reliable GitHub release for static FFmpeg
+FFMPEG_URL="https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/v6.0/ffmpeg-static-linux-x64"
+
+# Create a directory in the user's home for binaries
 mkdir -p $HOME/bin
 
-# Download and extract into that directory
-curl -L https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz | tar -xJ -C $HOME/bin
+# Download the binary
+curl -L -o $HOME/bin/ffmpeg $FFMPEG_URL
 
-# Find the extracted folder
-FFMPEG_DIR=$(find $HOME/bin -maxdepth 1 -type d -name "ffmpeg-*-static" | head -1)
+# Make it executable
+chmod +x $HOME/bin/ffmpeg
 
-if [ -n "$FFMPEG_DIR" ]; then
-    # Move the binary to $HOME/bin
-    mv "$FFMPEG_DIR/ffmpeg" $HOME/bin/
-    chmod +x $HOME/bin/ffmpeg
-    export PATH="$HOME/bin:$PATH"
-    echo "✅ FFmpeg installed at $(which ffmpeg)"
-    ffmpeg -version | head -1
-else
-    echo "❌ FFmpeg download failed"
-    exit 1
-fi
+# Add to PATH (Render already includes $HOME/bin in the PATH)
+export PATH="$HOME/bin:$PATH"
+
+echo "✅ FFmpeg installed at $(which ffmpeg)"
+ffmpeg -version | head -1
 
 echo "=========================================="
 echo "🐍 Installing Python dependencies..."
