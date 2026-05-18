@@ -67,6 +67,15 @@ class Moderation(commands.Cog):
         self._role_restore_task = asyncio.create_task(self._check_role_restores())
         print("✅ Moderation background tasks started")
 
+        # ONE‑TIME CLEANUP – run once, then comment out or remove
+        try:
+            db = Database()
+            await db.execute("DELETE FROM stripped_roles WHERE role_ids NOT GLOB '[0-9,]*' OR role_ids IS NULL OR role_ids = ''")
+            print("✅ Cleaned up invalid rows from stripped_roles")
+            await db.close()
+        except Exception as e:
+            print(f"Cleanup error: {e}")
+
     async def cog_unload(self):
         """Cancel background tasks when cog unloads"""
         if self._jail_check_task:
