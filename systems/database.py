@@ -798,6 +798,9 @@ class Database:
         return await self.fetchval(f"SELECT COUNT(*) FROM {table} WHERE {where}", params) or 0
 
     async def close(self) -> None:
+        """Does nothing on purpose: cogs share one connection. The bot calls shutdown()."""
+
+    async def shutdown(self) -> None:
         if self._backup_task:
             self._backup_task.cancel()
             self._backup_task = None
