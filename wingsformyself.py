@@ -22,10 +22,10 @@ STATE_FILE = Path(__file__).with_name("bot_state.json")
 EDIT_WINDOW = 30  # seconds in which a mistyped command can be fixed by editing it
 
 COGS = (
-    "errors", "events", "help", "moderation", "utility", "fakepermissions",
+    "errors", "events", "logs", "help", "moderation", "utility", "fakepermissions",
     "stickymessages", "autoresponders", "webhooks", "voice", "forms",
     "settings", "leveling", "roles", "activity", "reactions", "vanity",
-    "music", "welcome", "booster", "auto", "amd", "giveaway",
+    "music", "welcome", "booster", "auto", "amd", "giveaway", "backup",
 )
 
 
@@ -181,7 +181,7 @@ class WingsForMyself(commands.Bot):
             how = "crashed or was killed" if report["crashed"] else "shut down cleanly"
             print(f"🔁 Last run {how}; offline about {report['offline_seconds']}s")
             if self.logging:
-                await self.logging.log_event("bot_restart", report)
+                await self.logging.log_system("bot_restart", report)
 
     async def on_message(self, message: discord.Message):
         if message.author.bot:
