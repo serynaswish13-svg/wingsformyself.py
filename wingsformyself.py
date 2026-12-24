@@ -1,314 +1,264 @@
 import os
 import sys
+import json
 import time
-import traceback
+import signal
 import asyncio
-import multiprocessing
-from typing import Dict, Set, Optional, Any
-from dotenv import load_dotenv
+import hashlib
+import inspect
+import threading
+import traceback
+from pathlib import Path
+from typing import Any, Dict, Optional
 
-# ========== IMPORTS ==========
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
+from dotenv import load_dotenv
 
 load_dotenv()
 
-# ========== BOT CLASS ==========
+DEFAULT_PREFIX = ",,"
+STATE_FILE = Path(__file__).with_name("bot_state.json")
+EDIT_WINDOW = 30  # seconds in which a mistyped command can be fixed by editing it
+
+COGS = (
+    "errors", "events", "help", "moderation", "utility", "fakepermissions",
+    "stickymessages", "autoresponders", "webhooks", "voice", "forms",
+    "settings", "leveling", "roles", "activity", "reactions", "vanity",
+    "music", "welcome", "booster", "auto", "amd", "giveaway",
+)
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 class WingsForMyself(commands.Bot):
     def __init__(self):
-        intents = discord.Intents.all()
         super().__init__(
-            command_prefix=self.get_prefix,
-            intents=intents,
+            command_prefix=DEFAULT_PREFIX,  # real lookup is get_prefix() below
+            intents=discord.Intents.all(),
             help_command=None,
             case_insensitive=True,
             strip_after_prefix=True,
+            # Nothing can ping @everyone or roles unless a command explicitly allows it
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+            activity=discord.Activity(
+                type=discord.ActivityType.watching,
+                name=f"{DEFAULT_PREFIX}help | /help",
+            ),
         )
+        self.db: Optional[Any] = None
         self.logging: Optional[Any] = None
         self.snipe_cache: Dict[int, Dict[str, Any]] = {}
         self.esnipe_cache: Dict[int, Dict[str, Any]] = {}
-        self.start_time: float = time.time()
-        self.processed_messages: Set[int] = set()
+        self.start_time = time.time()
         self._prefix_cache: Dict[int, str] = {}
-        self._db_pool = None
+        self._state = load_state()
+        self._restart_report: Optional[dict] = None
+        self._close_task: Optional[asyncio.Task] = None
 
+    # ---------- prefix ----------
     async def get_prefix(self, message: discord.Message) -> str:
         if not message.guild:
-            return ",,"
+            return DEFAULT_PREFIX
 
-        if message.guild.id in self._prefix_cache:
-            return self._prefix_cache[message.guild.id]
+        guild_id = message.guild.id
+        if guild_id in self._prefix_cache:
+            return self._prefix_cache[guild_id]
 
         try:
-            from systems.database import Database
-            db = Database()
-            config = await db.fetchone(
-                "SELECT prefix FROM guild_config WHERE guild_id = ?",
-                (message.guild.id,)
+            row = await self.db.fetchone(
+                "SELECT prefix FROM guild_config WHERE guild_id = ?", (guild_id,)
             )
-            prefix = config['prefix'] if config and config.get('prefix') else ",,"
-            self._prefix_cache[message.guild.id] = prefix
-            if len(self._prefix_cache) > 500:
-                self._prefix_cache.clear()
-            await db.close()
-            return prefix
         except Exception as e:
-            if self.logging:
-                await self.logging.log_error("get_prefix", e, message.guild.id)
-            return ",,"
+            await self.report("get_prefix", e, guild_id)
+            return DEFAULT_PREFIX
 
+        prefix = (dict(row).get("prefix") if row else None) or DEFAULT_PREFIX
+        self._prefix_cache[guild_id] = prefix
+        return prefix
+
+    # ---------- startup ----------
     async def setup_hook(self):
-        print("\n" + "="*50)
-        print("🔧 Loading cogs...")
-        print("="*50)
+        from systems.database import Database
 
-        # ========== DIAGNOSTIC STEPS ==========
-        print("[1] Importing Database...")
-        try:
-            from systems.database import Database
-            print("[2] Database imported successfully")
-        except Exception as e:
-            print(f"[ERROR] Failed to import Database: {e}")
-            traceback.print_exc()
-            return
+        # No database means a broken bot, so let this crash loudly
+        self.db = Database()
+        await self.db.setup()
 
-        print("[3] Creating Database instance...")
-        try:
-            self.db = Database()
-            print("[4] Database instance created")
-        except Exception as e:
-            print(f"[ERROR] Failed to create Database instance: {e}")
-            traceback.print_exc()
-            return
-
-        print("[5] Running db.setup()...")
-        try:
-            await self.db.setup()
-            print("[6] db.setup() completed")
-        except Exception as e:
-            print(f"[ERROR] db.setup() failed: {e}")
-            traceback.print_exc()
-            return
-
-        print("[7] Importing LoggingSystem...")
         try:
             from systems.logging import LoggingSystem
-            print("[8] LoggingSystem imported")
-        except Exception as e:
-            print(f"[ERROR] Failed to import LoggingSystem: {e}")
+            logger = LoggingSystem(self)
+            await logger.setup()
+            self.logging = logger
+        except Exception:
             traceback.print_exc()
-            return
+            print("⚠️ Continuing without logging")
 
-        print("[9] Creating LoggingSystem instance...")
-        try:
-            self.logging = LoggingSystem(self)
-            print("[10] LoggingSystem instance created")
-        except Exception as e:
-            print(f"[ERROR] Failed to create LoggingSystem: {e}")
-            traceback.print_exc()
-            return
+        await self.load_cogs()
+        await self.sync_if_changed()
+        self.start_dashboard()
 
-        print("[11] Running logging.setup()...")
-        try:
-            await self.logging.setup()
-            print("[12] logging.setup() completed")
-        except Exception as e:
-            print(f"[ERROR] logging.setup() failed: {e}")
-            traceback.print_exc()
-            # Continue even if logging fails
-            print("[WARN] Continuing without logging...")
+        last_seen = self._state.get("last_seen")
+        if last_seen:
+            self._restart_report = {
+                "offline_seconds": int(time.time() - last_seen),
+                "crashed": not self._state.get("clean", False),
+            }
+        self.heartbeat.start()
 
-        # ========== COG LIST ==========
-        cogs = [
-            "cogs.errors",
-            "cogs.events",
-            "cogs.help",
-            "cogs.moderation",
-            "cogs.utility",
-            "cogs.fakepermissions",
-            "cogs.stickymessages",
-            "cogs.autoresponders",
-            "cogs.webhooks",
-            "cogs.voice",
-            "cogs.forms",
-            "cogs.settings",
-            "cogs.leveling",
-            "cogs.roles",
-            "cogs.activity",
-            "cogs.reactions",
-            "cogs.vanity",
-            "cogs.music",
-            "cogs.welcome",
-            "cogs.booster",
-            "cogs.auto",
-            "cogs.amd",
-            "cogs.giveaway",
-        ]
+        try:  # hosts stop bots with SIGTERM, so shut down properly on it
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM, lambda: asyncio.create_task(self.close())
+            )
+        except NotImplementedError:  # Windows
+            pass
 
-        loaded_count = 0
-        failed_cogs = []
-
-        print("[13] Starting to load cogs...")
-        for cog in cogs:
+    async def load_cogs(self):
+        failed = []
+        for name in COGS:
             try:
-                if cog in self.extensions:
-                    continue
-                print(f"⏳ Loading {cog}...")
-                await self.load_extension(cog)
-                loaded_count += 1
-                print(f"✅ {cog}")
-            except commands.errors.ExtensionAlreadyLoaded:
-                print(f"⚠️ {cog} already loaded")
-            except commands.errors.ExtensionNotFound:
-                print(f"❌ {cog}: File not found")
-                failed_cogs.append(cog)
+                await self.load_extension(f"cogs.{name}")
             except Exception as e:
-                print(f"❌ {cog}: {type(e).__name__}: {e}")
+                failed.append(name)
                 traceback.print_exc()
-                failed_cogs.append(cog)
-                if self.logging:
-                    await self.logging.log_error("cog_load", e, cog)
+                await self.report("cog_load", e, f"cogs.{name}")
 
-        print(f"\n✅ Loaded {loaded_count}/{len(cogs)} cogs")
-        if failed_cogs:
-            print(f"⚠️ Failed: {', '.join(failed_cogs)}")
-        print(f"✅ Total commands: {len(self.commands)}")
-        print("="*50 + "\n")
+        print(f"✅ Loaded {len(COGS) - len(failed)}/{len(COGS)} cogs, {len(self.commands)} commands")
+        if failed:
+            print(f"❌ Failed: {', '.join(failed)}")
 
-        # Sync slash commands
+    async def sync_if_changed(self):
+        """Only sync slash commands when they changed, to avoid Discord rate limits."""
         try:
-            await asyncio.wait_for(self.tree.sync(), timeout=30.0)
-            print("✅ Slash commands synced\n")
-        except asyncio.TimeoutError:
-            print("⚠️ Slash command sync timed out (try again later)\n")
+            payload = [c.to_dict(self.tree) for c in self.tree.get_commands()]
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+            if digest == self._state.get("command_hash"):
+                return
+            await asyncio.wait_for(self.tree.sync(), timeout=30)
+            self.save_state(command_hash=digest)
+            print("✅ Slash commands synced")
         except Exception as e:
-            print(f"⚠️ Slash command sync failed: {e}\n")
+            print(f"⚠️ Slash sync failed: {type(e).__name__}: {e}")
 
-        # Start dashboard in separate process
+    def start_dashboard(self):
+        # Runs inside this process so the dashboard sees the live bot
         try:
             from dashboard import run_dashboard
-            dashboard_process = multiprocessing.Process(
-                target=run_dashboard,
-                args=(self,),
-                name="DashboardProcess"
-            )
-            dashboard_process.daemon = True
-            dashboard_process.start()
-            await asyncio.sleep(2)
-            print("🌐 Dashboard process started\n")
-        except ImportError:
-            print("⚠️ Dashboard module not found\n")
+            if inspect.iscoroutinefunction(run_dashboard):
+                self._dashboard = asyncio.create_task(run_dashboard(self))
+            else:
+                threading.Thread(target=run_dashboard, args=(self,), daemon=True).start()
+            print("🌐 Dashboard started")
         except Exception as e:
-            print(f"⚠️ Dashboard failed: {e}\n")
+            print(f"⚠️ Dashboard not started: {e}")
 
+    # ---------- restart tracking ----------
+    def save_state(self, **changes):
+        self._state.update(changes)
+        try:
+            temp = STATE_FILE.with_suffix(".tmp")
+            temp.write_text(json.dumps(self._state))
+            temp.replace(STATE_FILE)
+        except OSError as e:
+            print(f"⚠️ Could not save state: {e}")
+
+    @tasks.loop(seconds=60)
+    async def heartbeat(self):
+        self.save_state(last_seen=time.time(), clean=False)
+
+    # ---------- events ----------
     async def on_ready(self):
-        print("="*50)
-        print(f"🟢 {self.user} is online!")
-        print(f"🟢 Bot ID: {self.user.id}")
-        print(f"🟢 Guilds: {len(self.guilds)}")
+        members = sum(g.member_count or 0 for g in self.guilds)
+        print(f"🟢 {self.user} online | {len(self.guilds)} servers | {members} members")
 
-        total_members = 0
-        for guild in self.guilds:
-            try:
-                total_members += guild.member_count or 0
-            except:
-                pass
-        print(f"🟢 Members: {total_members}")
-        print(f"🟢 Uptime: {time.time() - self.start_time:.2f}s")
-        print("="*50 + "\n")
-
-        await self.change_presence(
-            activity=discord.Activity(
-                type=discord.ActivityType.Watching,
-                name=",,help | /help"
-            ),
-            status=discord.Status.online
-        )
-
-        if self.logging:
-            await self.logging.log_event("bot_ready", {
-                "guilds": len(self.guilds),
-                "members": total_members
-            })
+        report, self._restart_report = self._restart_report, None  # once per start
+        if report:
+            how = "crashed or was killed" if report["crashed"] else "shut down cleanly"
+            print(f"🔁 Last run {how}; offline about {report['offline_seconds']}s")
+            if self.logging:
+                await self.logging.log_event("bot_restart", report)
 
     async def on_message(self, message: discord.Message):
         if message.author.bot:
             return
 
-        if message.id in self.processed_messages:
+        # Pinging the bot by itself tells people the prefix
+        if message.content.strip() in (f"<@{self.user.id}>", f"<@!{self.user.id}>"):
+            prefix = await self.get_prefix(message)
+            try:
+                await message.reply(f"My prefix here is `{prefix}`. Try `{prefix}help`.")
+            except discord.HTTPException:
+                pass
             return
 
-        self.processed_messages.add(message.id)
+        await self.process_commands(message)
 
-        if len(self.processed_messages) > 2000:
-            to_remove = list(self.processed_messages)[:1000]
-            for msg_id in to_remove:
-                self.processed_messages.discard(msg_id)
+    async def on_message_edit(self, before: discord.Message, after: discord.Message):
+        """Fix a typo by editing the message and the command runs."""
+        if after.author.bot or before.content == after.content:
+            return
+        if (discord.utils.utcnow() - after.created_at).total_seconds() > EDIT_WINDOW:
+            return
+        # Only if the old text wasn't a real command, so nothing ever runs twice
+        if (await self.get_context(before)).command is None:
+            await self.process_commands(after)
 
+    async def on_command_error(self, ctx, error):
+        if "cogs.errors" in self.extensions or isinstance(error, commands.CommandNotFound):
+            return
+        traceback.print_exception(type(error), error, error.__traceback__)
+        await self.report("command_error", error, ctx)
+
+    # ---------- helpers / shutdown ----------
+    async def report(self, source: str, error: Exception, context: Any = None):
+        """Log an error without letting the logger itself crash anything."""
+        if not self.logging:
+            print(f"❌ {source}: {type(error).__name__}: {error}")
+            return
         try:
-            await self.process_commands(message)
-        except Exception as e:
-            if self.logging:
-                await self.logging.log_error("on_message", e, message.guild.id if message.guild else None)
+            await self.logging.log_error(source, error, context)
+        except Exception:
+            traceback.print_exc()
 
     async def close(self):
-        print("\n🟡 Shutting down...")
-        if hasattr(self, 'db') and self.db:
-            try:
-                await self.db.close()
-            except:
-                pass
+        # Every caller waits on the same shutdown, so it runs once and finishes
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._shutdown())
+        await self._close_task
+
+    async def _shutdown(self):
+        print("🟡 Shutting down...")
+        if self.heartbeat.is_running():
+            self.heartbeat.cancel()
+            self.save_state(last_seen=time.time(), clean=True)
+
+        # Order matters: logger, then Discord and cogs, then the database last
         if self.logging:
             try:
                 await self.logging.close()
-            except:
-                pass
-        self._prefix_cache.clear()
-        self.processed_messages.clear()
-        self.snipe_cache.clear()
-        self.esnipe_cache.clear()
+            except Exception:
+                traceback.print_exc()
         await super().close()
-        print("🟢 Shutdown complete")
-
-    async def on_command_error(self, ctx, error):
-        if "cogs.errors" in self.extensions:
-            return
-        if isinstance(error, commands.CommandNotFound):
-            return
-        error_msg = f"Command error in {ctx.command}: {error}"
-        print(f"❌ {error_msg}")
-        if self.logging:
-            await self.logging.log_error("command_error", error, ctx)
+        if self.db:
+            try:
+                await self.db.close()
+            except Exception:
+                traceback.print_exc()
 
 
-# ========== RUN BOT ==========
 if __name__ == "__main__":
-    print("\n" + "="*50)
-    print("🚀 Starting WingsForMyself")
-    print("="*50 + "\n")
-
-    # Required for multiprocessing on some platforms
-    multiprocessing.freeze_support()
-
     token = os.getenv("BOT_TOKEN")
     if not token:
-        print("❌ CRITICAL: BOT_TOKEN not found in .env file!")
-        print("Please add BOT_TOKEN=your_token_here to .env")
-        sys.exit(1)
-
-    bot = WingsForMyself()
+        sys.exit("❌ BOT_TOKEN is missing. Add BOT_TOKEN=your_token_here to .env")
 
     try:
-        bot.run(token, log_handler=None)
+        WingsForMyself().run(token)
     except discord.LoginFailure:
-        print("\n❌ Invalid bot token! Please check your .env file")
-    except KeyboardInterrupt:
-        print("\n⚠️ Bot stopped by user")
-    except Exception as e:
-        print(f"\n❌ Fatal error: {e}")
-        traceback.print_exc()
-    finally:
-        try:
-            asyncio.run(bot.close())
-        except:
-            pass
+        sys.exit("❌ Invalid bot token. Check your .env file")
+    except discord.PrivilegedIntentsRequired:
+        sys.exit("❌ Turn on all Privileged Gateway Intents in the Developer Portal")
