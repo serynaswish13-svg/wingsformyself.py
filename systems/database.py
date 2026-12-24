@@ -561,6 +561,16 @@ CREATE TABLE IF NOT EXISTS automod_blacklist (
     added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(guild_id, target_id, target_type)
 );
+
+CREATE TABLE IF NOT EXISTS dashboard_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_name TEXT NOT NULL,
+    setting TEXT NOT NULL,
+    old_value,
+    new_value,
+    changed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 INDEXES = """
@@ -583,6 +593,7 @@ CREATE INDEX IF NOT EXISTS idx_xp_guild ON levels(guild_id, xp DESC);
 CREATE INDEX IF NOT EXISTS idx_autoresponders_guild ON autoresponders(guild_id);
 CREATE INDEX IF NOT EXISTS idx_autoreacts_guild ON autoreacts(guild_id);
 CREATE INDEX IF NOT EXISTS idx_sticky_channel ON sticky_messages(channel_id);
+CREATE INDEX IF NOT EXISTS idx_history_guild ON dashboard_history(guild_id, id);
 """
 
 
