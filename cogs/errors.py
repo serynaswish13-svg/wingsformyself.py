@@ -1,465 +1,177 @@
-import discord
-from discord.ext import commands
-from systems.database import Database
+import time
+import difflib
+import secrets
 import traceback
-import sys
-from typing import Optional, Union
-import asyncio
+from collections import OrderedDict
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+ERROR_COLOR = 0xED4245
+REPLY_GAP = 3  # seconds between error replies to one person, so errors can't be used to spam
+KEPT_ERRORS = 50
+
+
+def names(perms) -> str:
+    return ", ".join(p.replace("_", " ").title() for p in perms)
+
+
+def explain(error, usage: str = ""):
+    """(title, message) for mistakes a user can fix, or None for a real bug.
+    Order matters: specific errors must come before the general ones they belong to."""
+    if isinstance(error, (commands.CommandOnCooldown, app_commands.CommandOnCooldown)):
+        return "Slow down", f"Try again in {error.retry_after:.1f} seconds."
+    if isinstance(error, (commands.MissingPermissions, app_commands.MissingPermissions)):
+        return "Missing permissions", f"You need: {names(error.missing_permissions)}"
+    if isinstance(error, (commands.BotMissingPermissions, app_commands.BotMissingPermissions)):
+        return "I'm missing permissions", f"Give me: {names(error.missing_permissions)}"
+    if isinstance(error, (commands.MissingRole, app_commands.MissingRole)):
+        return "Missing role", f"You need the role: {error.missing_role}"
+    if isinstance(error, (commands.MissingAnyRole, app_commands.MissingAnyRole)):
+        return "Missing role", "You need one of: " + ", ".join(map(str, error.missing_roles))
+    if isinstance(error, commands.NotOwner):
+        return "Owner only", "Only the bot owner can use this."
+    if isinstance(error, (commands.NoPrivateMessage, app_commands.NoPrivateMessage)):
+        return "Server only", "This doesn't work in DMs."
+    if isinstance(error, commands.PrivateMessageOnly):
+        return "DMs only", "Use this command in a DM with me."
+    if isinstance(error, commands.NSFWChannelRequired):
+        return "Age-restricted only", "Use this in an age-restricted channel."
+    if isinstance(error, commands.MaxConcurrencyReached):
+        return "Already running", "Wait for the current one to finish."
+    if isinstance(error, commands.DisabledCommand):
+        return "Disabled", "This command is turned off."
+    if isinstance(error, (commands.CheckFailure, app_commands.CheckFailure)):
+        return "Not allowed", "You can't use this command here."
+
+    if isinstance(error, commands.MissingRequiredArgument):
+        return "Missing argument", f"You left out `{error.param.name}`.\nUsage: {usage}"
+    for kind, label in ((commands.MemberNotFound, "member"), (commands.UserNotFound, "user"),
+                        (commands.RoleNotFound, "role"), (commands.ChannelNotFound, "channel"),
+                        (commands.MessageNotFound, "message"), (commands.EmojiNotFound, "emoji"),
+                        (commands.ThreadNotFound, "thread")):
+        if isinstance(error, kind):
+            shown = discord.utils.escape_markdown(str(error.argument))[:100]
+            return f"{label.title()} not found", f"I couldn't find the {label} {shown}."
+    if isinstance(error, commands.BadBoolArgument):
+        return "Yes or no?", "Use yes/no, on/off or true/false."
+    if isinstance(error, commands.BadColourArgument):
+        return "Invalid colour", "Use a hex code like #2d8a4e."
+    if isinstance(error, commands.ChannelNotReadable):
+        return "Can't read channel", "I don't have access to that channel."
+    if isinstance(error, commands.ArgumentParsingError):
+        return "Couldn't read that", "Check your quotation marks."
+    if isinstance(error, (commands.UserInputError, app_commands.TransformerError)):
+        return "Invalid input", f"Usage: {usage}" if usage else "Check what you typed and try again."
+    return None
+
 
 class ErrorHandler(commands.Cog):
-    """Comprehensive error handling for both prefix and slash commands"""
-    
+    """Friendly messages for mistakes, reference codes for bugs."""
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._error_cache = {}  # Prevent duplicate error spam
-        self._cooldown_cache = {}
-        
-    async def get_prefix(self, guild_id: Optional[int]) -> str:
-        """Get guild prefix efficiently"""
-        if not guild_id:
-            return ",,"
-        
-        # Check cache
-        if guild_id in self._error_cache.get('prefixes', {}):
-            return self._error_cache['prefixes'][guild_id]
-        
-        try:
-            db = Database()
-            config = await db.fetchone(
-                "SELECT prefix FROM guild_config WHERE guild_id = ?",
-                (guild_id,)
-            )
-            await db.close()
-            
-            prefix = config['prefix'] if config and config.get('prefix') else ",,"
-            
-            # Cache prefix
-            if 'prefixes' not in self._error_cache:
-                self._error_cache['prefixes'] = {}
-            self._error_cache['prefixes'][guild_id] = prefix
-            
-            # Clean cache if too large
-            if len(self._error_cache['prefixes']) > 100:
-                self._error_cache['prefixes'].clear()
-            
-            return prefix
-            
-        except Exception:
-            return ",,"
+        self._last_reply = {}
+        self._errors = OrderedDict()  # code -> details, newest last
+        self._old_tree_handler = None
 
-    async def send_error_embed(
-        self, 
-        ctx: Union[commands.Context, discord.Interaction], 
-        title: str, 
-        description: str, 
-        ephemeral: bool = True,
-        delete_after: int = None
-    ):
-        """Send a formatted error message"""
-        embed = discord.Embed(
-            title=f"❌ {title}",
-            description=f"```\n{description}\n```",
-            color=0xed4245  # Discord error red
-        )
-        
+    async def cog_load(self):
+        # Slash errors go to the command tree, not to cog listeners
+        self._old_tree_handler = self.bot.tree.on_error
+        self.bot.tree.on_error = self.on_slash_error
+
+    async def cog_unload(self):
+        self.bot.tree.on_error = self._old_tree_handler
+
+    async def reply(self, target, title: str, message: str):
+        """target is a Context or an Interaction."""
+        embed = discord.Embed(title=f"❌ {title}", description=message[:4000], color=ERROR_COLOR)
         try:
-            if isinstance(ctx, discord.Interaction):
-                if ctx.response.is_done():
-                    await ctx.followup.send(embed=embed, ephemeral=ephemeral)
-                else:
-                    await ctx.response.send_message(embed=embed, ephemeral=ephemeral)
-            else:
-                msg = await ctx.send(embed=embed, delete_after=delete_after)
-                if delete_after:
-                    await msg.delete(delay=delete_after)
-        except Exception:
-            # Fallback to plain text
-            try:
-                if isinstance(ctx, discord.Interaction):
-                    if ctx.response.is_done():
-                        await ctx.followup.send(f"❌ {description}", ephemeral=ephemeral)
-                    else:
-                        await ctx.response.send_message(f"❌ {description}", ephemeral=ephemeral)
-                else:
-                    await ctx.send(f"❌ {description}", delete_after=delete_after)
-            except Exception:
-                pass
+            if isinstance(target, discord.Interaction):
+                send = target.followup.send if target.response.is_done() else target.response.send_message
+                await send(embed=embed, ephemeral=True)
+                return
+            now = time.monotonic()
+            if target.interaction is None:
+                if now - self._last_reply.get(target.author.id, 0) < REPLY_GAP:
+                    return
+                self._last_reply[target.author.id] = now
+                if len(self._last_reply) > 1000:
+                    self._last_reply.clear()
+            await target.send(embed=embed, delete_after=12, ephemeral=True)
+        except discord.HTTPException:
+            pass  # no permission to answer here
+
+    async def report_bug(self, target, error, command: str, user, guild):
+        """Keep the details under a short code the user can pass on to you."""
+        code = secrets.token_hex(3)
+        details = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        print(f"[ERROR {code}] command={command} user={user.id} guild={guild.id if guild else 'DM'}\n{details}")
+        self._errors[code] = f"command: {command}\nuser: {user.id}\n\n{details}"
+        while len(self._errors) > KEPT_ERRORS:
+            self._errors.popitem(last=False)
+
+        if guild and self.bot.logging:
+            await self.bot.report(f"{type(error).__name__} ({code})", error, guild.id)
+        await self.reply(target, "Something broke", f"That's on me, not you. Error code: `{code}`")
+
+    async def suggest(self, ctx):
+        """'Did you mean...?' for typos. Editing the message then runs it."""
+        typed = (ctx.invoked_with or "").lower()
+        options = {name: c for c in self.bot.commands if not c.hidden for name in (c.name, *c.aliases)}
+        match = difflib.get_close_matches(typed, options, n=1, cutoff=0.7)
+        if match:
+            await self.reply(ctx, "Unknown command",
+                             f"Did you mean `{ctx.clean_prefix}{match[0]}`? Just edit your message.")
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):
-        """Handle prefix command errors"""
-        
-        # Ignore these errors (silently)
-        ignored = (commands.CommandNotFound,)
-        if isinstance(error, ignored):
-            return
-        
-        # Get guild prefix for usage hints
-        prefix = await self.get_prefix(ctx.guild.id if ctx.guild else None)
-        
-        # ========== PERMISSION ERRORS ==========
-        
-        if isinstance(error, commands.MissingPermissions):
-            perms = ", ".join(error.missing_permissions).replace("_", " ").title()
-            await self.send_error_embed(ctx, "Missing Permissions", f"You need: {perms}", delete_after=8)
-            return
-        
-        if isinstance(error, commands.BotMissingPermissions):
-            perms = ", ".join(error.missing_permissions).replace("_", " ").title()
-            await self.send_error_embed(ctx, "Bot Missing Permissions", f"I need: {perms}\n\nPlease check my role permissions.", delete_after=10)
-            return
-        
-        if isinstance(error, commands.MissingAnyRole):
-            roles = ", ".join(error.missing_roles)
-            await self.send_error_embed(ctx, "Missing Role", f"You need one of these roles: {roles}", delete_after=8)
-            return
-        
-        if isinstance(error, commands.NotOwner):
-            await self.send_error_embed(ctx, "Owner Only", "Only the bot owner can use this command.", delete_after=5)
-            return
-        
-        # ========== COOLDOWN ERRORS ==========
-        
-        if isinstance(error, commands.CommandOnCooldown):
-            await self.send_error_embed(
-                ctx, 
-                "Command on Cooldown", 
-                f"Try again in {error.retry_after:.1f} seconds.",
-                delete_after=5
-            )
-            return
-        
-        if isinstance(error, commands.MaxConcurrencyReached):
-            await self.send_error_embed(ctx, "Command In Use", "This command is already being used. Please wait.", delete_after=5)
-            return
-        
-        # ========== ARGUMENT ERRORS ==========
-        
-        if isinstance(error, commands.MissingRequiredArgument):
-            signature = ctx.command.signature if ctx.command else ""
-            param_name = error.param.name.replace('_', ' ').title()
-            await self.send_error_embed(
-                ctx, 
-                "Missing Argument", 
-                f"Missing: **{param_name}**\n\nUsage: `{prefix}{ctx.command.qualified_name} {signature}`",
-                delete_after=12
-            )
-            return
-        
-        if isinstance(error, commands.TooManyArguments):
-            await self.send_error_embed(
-                ctx, 
-                "Too Many Arguments", 
-                f"Usage: `{prefix}{ctx.command.qualified_name} {ctx.command.signature if ctx.command else ''}`",
-                delete_after=8
-            )
-            return
-        
-        if isinstance(error, commands.BadArgument):
-            await self.send_error_embed(
-                ctx, 
-                "Invalid Argument", 
-                f"Usage: `{prefix}{ctx.command.qualified_name} {ctx.command.signature if ctx.command else ''}`",
-                delete_after=8
-            )
-            return
-        
-        if isinstance(error, commands.BadUnionArgument):
-            await self.send_error_embed(ctx, "Invalid Argument Type", "Please check the command usage and try again.", delete_after=8)
-            return
-        
-        if isinstance(error, commands.ArgumentParsingError):
-            await self.send_error_embed(ctx, "Argument Parsing Error", str(error), delete_after=8)
-            return
-        
-        # ========== CONVERSION ERRORS ==========
-        
-        if isinstance(error, commands.BadBoolArgument):
-            await self.send_error_embed(ctx, "Invalid Boolean", "Use: yes/no, on/off, true/false, or 1/0", delete_after=8)
-            return
-        
-        if isinstance(error, commands.BadInviteArgument):
-            await self.send_error_embed(ctx, "Invalid Invite", "Please provide a valid Discord invite link.", delete_after=8)
-            return
-        
-        if isinstance(error, commands.BadColourArgument):
-            await self.send_error_embed(ctx, "Invalid Color", "Use hex format: #RRGGBB or color name (red, blue, etc.)", delete_after=8)
-            return
-        
-        # ========== NOT FOUND ERRORS ==========
-        
-        if isinstance(error, commands.RoleNotFound):
-            await self.send_error_embed(ctx, "Role Not Found", f"Role `{error.argument}` not found.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.MemberNotFound):
-            await self.send_error_embed(ctx, "Member Not Found", f"Member `{error.argument}` not found in this server.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.UserNotFound):
-            await self.send_error_embed(ctx, "User Not Found", f"User `{error.argument}` not found.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.ChannelNotFound):
-            await self.send_error_embed(ctx, "Channel Not Found", f"Channel `{error.argument}` not found.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.ChannelNotReadable):
-            await self.send_error_embed(ctx, "Cannot Read Channel", "I don't have permission to read that channel.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.MessageNotFound):
-            await self.send_error_embed(ctx, "Message Not Found", f"Message ID `{error.argument}` not found.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.EmojiNotFound):
-            await self.send_error_embed(ctx, "Emoji Not Found", f"Emoji `{error.argument}` not found.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.PartialEmojiConversionFailure):
-            await self.send_error_embed(ctx, "Invalid Emoji", "Please provide a valid emoji (custom or default).", delete_after=5)
-            return
-        
-        if isinstance(error, commands.GuildNotFound):
-            await self.send_error_embed(ctx, "Guild Not Found", "Server not found or I'm not in it.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.GuildChannelNotFound):
-            await self.send_error_embed(ctx, "Channel Not Found", "That channel doesn't exist in this server.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.ThreadNotFound):
-            await self.send_error_embed(ctx, "Thread Not Found", "That thread doesn't exist.", delete_after=5)
-            return
-        
-        # ========== CHANNEL TYPE ERRORS ==========
-        
-        if isinstance(error, commands.PrivateMessageOnly):
-            await self.send_error_embed(ctx, "DM Only Command", "This command can only be used in Direct Messages.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.NoPrivateMessage):
-            await self.send_error_embed(ctx, "Server Only Command", "This command cannot be used in Direct Messages.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.NSFWChannelRequired):
-            await self.send_error_embed(ctx, "NSFW Only", "This command can only be used in NSFW channels.", delete_after=5)
-            return
-        
-        if isinstance(error, commands.DMOnly):
-            await self.send_error_embed(ctx, "DM Only", "This command can only be used in DMs.", delete_after=5)
-            return
-        
-        # ========== DISABLED COMMANDS ==========
-        
-        if isinstance(error, commands.DisabledCommand):
-            await self.send_error_embed(ctx, "Command Disabled", "This command is currently disabled.", delete_after=5)
-            return
-        
-        # ========== CHECK FAILURES ==========
-        
-        if isinstance(error, commands.CheckFailure):
-            # Already handled by specific check types above
-            if not isinstance(error, (commands.MissingPermissions, commands.BotMissingPermissions, commands.NotOwner)):
-                await self.send_error_embed(ctx, "Permission Denied", "You don't have permission to use this command.", delete_after=5)
-            return
-        
-        # ========== HYBRID SPECIFIC ERRORS ==========
-        
-        if isinstance(error, commands.HybridCommandError):
-            # Get the original error
-            original = error.original if hasattr(error, 'original') else error
-            if original != error:
-                # Recurse with original error
-                await self.on_command_error(ctx, original)
-                return
-        
-        # ========== UNEXPECTED ERRORS (Log to console & optionally to modlog) ==========
-        
-        print(f"\n{'='*70}")
-        print(f"[ERROR] UNHANDLED COMMAND ERROR")
-        print(f"{'='*70}")
-        print(f"[ERROR] Command: {ctx.command}")
-        print(f"[ERROR] Author: {ctx.author} ({ctx.author.id})")
-        print(f"[ERROR] Guild: {ctx.guild} ({ctx.guild.id if ctx.guild else 'DM'})")
-        print(f"[ERROR] Channel: {ctx.channel}")
-        print(f"[ERROR] Message: {ctx.message.content[:200]}")
-        print(f"[ERROR] Error Type: {type(error).__name__}")
-        print(f"[ERROR] Error Message: {str(error)[:200]}")
-        print(f"[ERROR] Full Traceback:")
-        traceback.print_exc()
-        print(f"{'='*70}\n")
-        
-        # Try to log to modlog if possible
-        try:
-            if hasattr(self.bot, 'logging') and self.bot.logging and ctx.guild:
-                await self.bot.logging.log_error(
-                    guild_id=ctx.guild.id,
-                    error_type=type(error).__name__,
-                    error_message=str(error)[:500],
-                    command=ctx.command.qualified_name if ctx.command else None,
-                    user=ctx.author
-                )
-        except Exception:
-            pass
-        
-        # Send generic error to user
-        await self.send_error_embed(
-            ctx, 
-            "Unexpected Error", 
-            "An unexpected error occurred. The developers have been notified.\n\nPlease try again later.",
-            delete_after=10
-        )
+        if isinstance(error, commands.CommandNotFound):
+            return await self.suggest(ctx)
+        # unwrap to the real exception (hybrid commands wrap twice)
+        while isinstance(error, (commands.HybridCommandError, commands.CommandInvokeError,
+                                 app_commands.CommandInvokeError)):
+            error = error.original
 
-    @commands.Cog.listener()
-    async def on_app_command_error(self, interaction: discord.Interaction, error: discord.app_commands.AppCommandError):
-        """Handle slash command errors"""
-        
-        # ========== PERMISSION ERRORS ==========
-        
-        if isinstance(error, discord.app_commands.MissingPermissions):
-            perms = ", ".join(error.missing_permissions).replace("_", " ").title()
-            await self.send_error_embed(interaction, "Missing Permissions", f"You need: {perms}")
-            return
-        
-        if isinstance(error, discord.app_commands.BotMissingPermissions):
-            perms = ", ".join(error.missing_permissions).replace("_", " ").title()
-            await self.send_error_embed(interaction, "Bot Missing Permissions", f"I need: {perms}\n\nPlease check my role permissions.")
-            return
-        
-        if isinstance(error, discord.app_commands.MissingRole):
-            await self.send_error_embed(interaction, "Missing Role", f"You need the role: {error.missing_role}")
-            return
-        
-        if isinstance(error, discord.app_commands.MissingAnyRole):
-            roles = ", ".join(error.missing_roles)
-            await self.send_error_embed(interaction, "Missing Role", f"You need one of these roles: {roles}")
-            return
-        
-        # ========== COOLDOWN ERRORS ==========
-        
-        if isinstance(error, discord.app_commands.CommandOnCooldown):
-            await self.send_error_embed(
-                interaction, 
-                "Command on Cooldown", 
-                f"Try again in {error.retry_after:.1f} seconds."
-            )
-            return
-        
-        # ========== ARGUMENT ERRORS ==========
-        
-        if isinstance(error, discord.app_commands.MissingAnyArgument):
-            await self.send_error_embed(interaction, "Missing Argument", "Please provide all required arguments.")
-            return
-        
-        if isinstance(error, discord.app_commands.TransformerError):
-            await self.send_error_embed(interaction, "Invalid Argument", str(error))
-            return
-        
-        if isinstance(error, discord.app_commands.TranslationError):
-            await self.send_error_embed(interaction, "Translation Error", "There was an error processing your input.")
-            return
-        
-        if isinstance(error, discord.app_commands.CommandSignatureMismatchError):
-            await self.send_error_embed(interaction, "Command Error", "Command signature mismatch. Please update the bot.")
-            return
-        
-        # ========== NOT FOUND ERRORS ==========
-        
-        if isinstance(error, discord.app_commands.ChannelNotFound):
-            await self.send_error_embed(interaction, "Channel Not Found", "That channel doesn't exist.")
-            return
-        
-        if isinstance(error, discord.app_commands.MemberNotFound):
-            await self.send_error_embed(interaction, "Member Not Found", "That member wasn't found in this server.")
-            return
-        
-        if isinstance(error, discord.app_commands.RoleNotFound):
-            await self.send_error_embed(interaction, "Role Not Found", "That role doesn't exist.")
-            return
-        
-        if isinstance(error, discord.app_commands.UserNotFound):
-            await self.send_error_embed(interaction, "User Not Found", "That user doesn't exist.")
-            return
-        
-        if isinstance(error, discord.app_commands.MessageNotFound):
-            await self.send_error_embed(interaction, "Message Not Found", "That message doesn't exist.")
-            return
-        
-        if isinstance(error, discord.app_commands.EmojiNotFound):
-            await self.send_error_embed(interaction, "Emoji Not Found", "That emoji doesn't exist.")
-            return
-        
-        if isinstance(error, discord.app_commands.ThreadNotFound):
-            await self.send_error_embed(interaction, "Thread Not Found", "That thread doesn't exist.")
-            return
-        
-        # ========== CHECK FAILURES ==========
-        
-        if isinstance(error, discord.app_commands.CheckFailure):
-            if isinstance(error, discord.app_commands.NoPrivateMessage):
-                await self.send_error_embed(interaction, "Server Only", "This command cannot be used in Direct Messages.")
-            elif isinstance(error, discord.app_commands.NSFWChannelRequired):
-                await self.send_error_embed(interaction, "NSFW Only", "This command can only be used in NSFW channels.")
+        usage = f"`{ctx.clean_prefix}{ctx.command.qualified_name} {ctx.command.signature}`" if ctx.command else ""
+        if isinstance(error, discord.Forbidden):
+            return await self.reply(ctx, "I can't do that",
+                                    "Check my permissions, and that my role is above the one you're changing.")
+        known = explain(error, usage)
+        if known:
+            return await self.reply(ctx, *known)
+        await self.report_bug(ctx, error, str(ctx.command), ctx.author, ctx.guild)
+
+    async def on_slash_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
+        if isinstance(error, app_commands.CommandNotFound):
+            return await self.reply(interaction, "Unknown command", "Restart Discord and try again.")
+        if isinstance(error, app_commands.CommandInvokeError):
+            error = error.original
+        if isinstance(error, discord.Forbidden):
+            return await self.reply(interaction, "I can't do that", "Check my permissions and role position.")
+        known = explain(error)
+        if known:
+            return await self.reply(interaction, *known)
+        name = interaction.command.qualified_name if interaction.command else "unknown"
+        await self.report_bug(interaction, error, name, interaction.user, interaction.guild)
+
+    @commands.command(name="errorinfo", hidden=True)
+    @commands.is_owner()
+    async def errorinfo(self, ctx, code: str = ""):
+        """Look up an error code. With no code, list recent ones."""
+        details = self._errors.get(code.lower().strip("`"))
+        try:
+            if details:
+                await ctx.author.send(f"```py\n{details[-1900:]}\n```")
             else:
-                await self.send_error_embed(interaction, "Permission Denied", "You don't have permission to use this command.")
-            return
-        
-        # ========== COMMAND NOT FOUND ==========
-        
-        if isinstance(error, discord.app_commands.CommandNotFound):
-            await self.send_error_embed(interaction, "Command Not Found", "That command doesn't exist. Use /help")
-            return
-        
-        # ========== UNEXPECTED ERRORS ==========
-        
-        print(f"\n{'='*70}")
-        print(f"[ERROR] UNHANDLED SLASH COMMAND ERROR")
-        print(f"{'='*70}")
-        print(f"[ERROR] Command: {interaction.command.name if interaction.command else 'Unknown'}")
-        print(f"[ERROR] User: {interaction.user} ({interaction.user.id})")
-        print(f"[ERROR] Guild: {interaction.guild} ({interaction.guild.id if interaction.guild else 'DM'})")
-        print(f"[ERROR] Channel: {interaction.channel}")
-        print(f"[ERROR] Error Type: {type(error).__name__}")
-        print(f"[ERROR] Error Message: {str(error)[:200]}")
-        print(f"[ERROR] Full Traceback:")
-        traceback.print_exc()
-        print(f"{'='*70}\n")
-        
-        # Try to log to modlog
-        try:
-            if hasattr(self.bot, 'logging') and self.bot.logging and interaction.guild:
-                await self.bot.logging.log_error(
-                    guild_id=interaction.guild.id,
-                    error_type=type(error).__name__,
-                    error_message=str(error)[:500],
-                    command=interaction.command.name if interaction.command else None,
-                    user=interaction.user
-                )
-        except Exception:
-            pass
-        
-        # Send generic error
-        await self.send_error_embed(
-            interaction, 
-            "Unexpected Error", 
-            "An unexpected error occurred. Please try again later."
-        )
-
-    @commands.Cog.listener()
-    async def on_error(self, event_method: str, *args, **kwargs):
-        """Handle unhandled event errors"""
-        print(f"\n{'='*70}")
-        print(f"[ERROR] UNHANDLED EVENT ERROR")
-        print(f"{'='*70}")
-        print(f"[ERROR] Event: {event_method}")
-        print(f"[ERROR] Args: {args[:3]}")  # Limit to first 3 args
-        print(f"[ERROR] Full Traceback:")
-        traceback.print_exc()
-        print(f"{'='*70}\n")
+                recent = ", ".join(list(self._errors)[-10:]) or "none since the last restart"
+                await ctx.author.send(f"Recent error codes: {recent}")
+        except discord.HTTPException:
+            return await ctx.send("Open your DMs so I can send it.")
+        if ctx.guild:
+            await ctx.send("📬 Sent to your DMs.")
 
 
-async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
+async def setup(bot):
     await bot.add_cog(ErrorHandler(bot))
-    print("✅ Error handler cog loaded")
