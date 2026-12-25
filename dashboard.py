@@ -42,7 +42,6 @@ SETTINGS = [
     ("level_dm", "Leveling", "DM on level-up", "toggle", "level_config", "dm_on_level", 0),
     ("vc_creator", "Voice", "Creator channel", "voice", "vc_config", "creator_channel_id", None),
     ("vc_category", "Voice", "Category", "category", "vc_config", "category_id", None),
-    ("vc_timeout", "Voice", "Inactive timeout", "number", "vc_config", "inactive_timeout", 1),
     ("nsfw", "Automod", "NSFW filter", "toggle", "guild_config", "automod_nsfw", 0),
     ("nsfw_punish", "Automod", "NSFW punishment", "action", "guild_settings", "nsfw_punish", "delete"),
     ("nsfw_warning", "Automod", "NSFW warning", "text", "guild_settings", "nsfw_warning", ""),
