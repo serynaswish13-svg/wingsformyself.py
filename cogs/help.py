@@ -347,6 +347,20 @@ class HelpCog(commands.Cog):
                 ("modsetup", "Auto setup moderation system"),
             ]
         },
+        "🛡️ ANTI-NUKE": {
+            "description": "Server protection",
+            "commands": [
+                ("an", "Show anti-nuke status"),
+                ("an on", "Turn protection on (owner)"),
+                ("an off", "Turn protection off (owner)"),
+                ("an trust", "Trust a member or bot (owner)"),
+                ("an threshold", "Set trip count (owner)"),
+                ("an punish", "strip/kick/ban/none (owner)"),
+                ("an lockdown", "Lock the server"),
+                ("an unlock", "Undo a lockdown"),
+                ("an logs", "Recent security events"),
+            ]
+        },
         "🤖 AUTOMOD": {
             "description": "Automatic Moderation Filters",
             "commands": [
