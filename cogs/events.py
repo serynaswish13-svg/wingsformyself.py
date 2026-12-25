@@ -29,7 +29,7 @@ def fill(template: str, member: discord.Member) -> str:
         "{user.mention}": member.mention, "{user.name}": member.name,
         "{user.display_name}": member.display_name, "{user.id}": member.id,
         "{user.created_at}": member.created_at.strftime("%B %d, %Y"),
-        "{server}": guild.name, "{membercount}": guild.member_count,
+        "{server}": guild.name, "{guild}": guild.name, "{membercount}": guild.member_count,
         "{boostcount}": guild.premium_subscription_count or 0, "{boosttier}": guild.premium_tier,
     }
     for key, value in values.items():
@@ -119,7 +119,7 @@ class Events(commands.Cog):
     # ========== MEMBERS ==========
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
-        # Welcome messages and auto roles are sent by roles.py and welcome.py
+        # Auto roles are given by roles.py; the separate ,,wel system lives in welcome.py
         hardban = await self.bot.db.fetchone(
             "SELECT reason FROM hardbans WHERE user_id = ? AND guild_id = ?", (member.id, member.guild.id))
         if hardban:
@@ -129,11 +129,32 @@ class Events(commands.Cog):
                 print(f"Hardban failed for {member.id}: {e}")
         if not member.bot and self.bot.logging:
             await self.bot.logging.log_join_leave(member.guild, member, "join")
+        await self.greet(member, "welcome")
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
         if not member.bot and self.bot.logging:
             await self.bot.logging.log_join_leave(member.guild, member, "leave")
+        await self.greet(member, "goodbye")
+
+    async def greet(self, member: discord.Member, kind: str):
+        """Send the welcome or goodbye message set with ,,event or the dashboard."""
+        if member.bot:
+            return
+        row = await self.bot.db.fetchone(
+            f"SELECT {kind}_channel AS channel, {kind}_message AS message FROM guild_config WHERE guild_id = ?",
+            (member.guild.id,))
+        channel = member.guild.get_channel((row and row["channel"]) or 0)
+        if not channel:
+            return
+        timer = await self.bot.db.fetchone(
+            "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = ?",
+            (member.guild.id, f"{kind}_selfdestruct"))
+        seconds = int(timer["value"]) if timer and str(timer["value"]).isdecimal() else 0
+        try:
+            await channel.send(fill(row["message"] or DEFAULTS[kind], member)[:2000], delete_after=seconds or None)
+        except discord.HTTPException as e:
+            print(f"{kind} message failed in {channel.id}: {e}")
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):
@@ -285,7 +306,7 @@ class Events(commands.Cog):
         await ctx.send(embed=discord.Embed(title="🍃 Event commands", color=Colors.PRIMARY, description=(
             f"`{p}event welcome|goodbye|boost #channel [message]`\n"
             f"`{p}event test_welcome|test_goodbye|test_boost`\n"
-            f"`{p}event disable_welcome|disable_goodbye|disable_boost`\n`{p}event show`")))
+            f"`{p}event disable_welcome|disable_goodbye|disable_boost`\n`{p}event selfdestruct welcome|goodbye <seconds>`\n`{p}event show`")))
 
     async def configure(self, ctx, kind, channel, message):
         await self.bot.db.execute(
@@ -341,6 +362,17 @@ class Events(commands.Cog):
     @event_group.command(name="disable_boost")
     async def ev_disable_boost(self, ctx):
         await self.disable(ctx, "boost")
+
+    @event_group.command(name="selfdestruct")
+    async def ev_selfdestruct(self, ctx, kind: str, seconds: int):
+        """Delete welcome or goodbye messages after a while (0 = keep)."""
+        if kind.lower() not in ("welcome", "goodbye") or not 0 <= seconds <= 300:
+            return await ctx.send("❌ Use `event selfdestruct welcome|goodbye <0-300>`.")
+        await self.bot.db.execute(
+            "INSERT INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, setting) DO UPDATE SET value = excluded.value",
+            (ctx.guild.id, f"{kind.lower()}_selfdestruct", str(seconds)))
+        await ctx.send("✅ Saved.")
 
     @event_group.command(name="show")
     async def ev_show(self, ctx):

@@ -391,6 +391,14 @@ CREATE TABLE IF NOT EXISTS level_config (
     dm_on_level INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS temp_roles (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    role_id INTEGER NOT NULL,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, user_id, role_id)
+);
+
 CREATE TABLE IF NOT EXISTS role_persistence (
     user_id INTEGER NOT NULL,
     guild_id INTEGER NOT NULL,
