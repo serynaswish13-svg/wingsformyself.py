@@ -1,749 +1,279 @@
-import discord
-from discord.ext import commands
-from systems.database import Database
-from datetime import datetime
-import asyncio
+import random
 import re
 import time
-from typing import Dict, List, Optional, Any, Tuple
+from datetime import datetime, timezone
+from typing import Optional
 
-# Try to import Colors, fallback if not available
-try:
-    from config import Colors
-except ImportError:
-    class Colors:
-        PRIMARY = 0x2d8a4e
-        SUCCESS = 0x57f287
-        ERROR = 0xed4245
-        WARNING = 0xfee75c
+import discord
+from discord.ext import commands
+
+from config import Colors
+from utils.checks import has_fake_permission
+
+MATCH_TYPES = ("exact", "contains", "word", "startswith", "endswith", "wildcard")
+MAX_EACH = 50
+TABLES = {"responder": "autoresponders", "react": "autoreacts"}
+
+
+def matches(content: str, trigger: str, kind: str) -> bool:
+    text, wanted = content.lower().strip(), trigger.lower()
+    if not text or not wanted:
+        return False
+    if kind == "exact":
+        return text == wanted
+    if kind == "contains":
+        return wanted in text
+    if kind == "word":
+        return re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", text) is not None
+    if kind == "startswith":
+        return text.startswith(wanted)
+    if kind == "endswith":
+        return text.endswith(wanted)
+    if kind == "wildcard":  # * stands for anything; checked piece by piece so it can't stall the bot
+        first, *rest = wanted.split("*")
+        if not rest:
+            return text == first
+        last = rest.pop()
+        if not text.startswith(first) or not text.endswith(last) or len(text) < len(first) + len(last):
+            return False
+        position, end = len(first), len(text) - len(last)
+        for piece in rest:
+            position = text.find(piece, position, end)
+            if position < 0:
+                return False
+            position += len(piece)
+        return True
+    return False  # old "regex" entries are switched off
+
+
+def fill(response: str, message: discord.Message) -> str:
+    now = datetime.now(timezone.utc)
+    values = {
+        "{user}": message.author.mention, "{user.id}": str(message.author.id),
+        "{username}": message.author.name, "{user.name}": message.author.name,
+        "{user.display_name}": message.author.display_name, "{server}": message.guild.name,
+        "{guild}": message.guild.name, "{channel}": message.channel.mention,
+        "{channel.name}": getattr(message.channel, "name", ""),
+        "{time}": f"<t:{int(now.timestamp())}:t>", "{date}": f"<t:{int(now.timestamp())}:D>",
+    }
+    # ";;" separates alternatives, one is picked at random
+    text = random.choice([part.strip() for part in response.split(";;") if part.strip()] or [response])
+    for key, value in values.items():
+        text = text.replace(key, value)
+    return text[:2000]
 
 
 class AutoResponders(commands.Cog):
-    """Auto responders and auto reactions system"""
-    
-    def __init__(self, bot: commands.Bot):
+    """Automatic replies and reactions."""
+
+    def __init__(self, bot):
         self.bot = bot
-        self.responder_cache: Dict[int, List[Dict[str, Any]]] = {}
-        self.react_cache: Dict[int, List[Dict[str, Any]]] = {}
-        self.cooldowns: Dict[str, float] = {}
-        self._loaded = False
-        self._load_lock = asyncio.Lock()
+        self.cache = {}      # guild_id -> (loaded_at, responders, reacts)
+        self.cooldowns = {}  # (responder_id, user_id) -> time
 
-    async def cog_load(self):
-        """Load caches when cog loads"""
-        await self.load_cache()
-        print("✅ AutoResponders cog loaded")
+    async def cog_check(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        if ctx.author.guild_permissions.manage_messages or await has_fake_permission(
+                self.bot, ctx.author, ctx.guild, "manage_autoresponders"):
+            return True
+        raise commands.MissingPermissions(["manage_messages"])
 
-    async def cog_unload(self):
-        """Clean up when cog unloads"""
-        self._loaded = False
-        self.responder_cache.clear()
-        self.react_cache.clear()
-        self.cooldowns.clear()
-
-    async def load_cache(self):
-        """Load all auto responders and auto reacts into cache"""
-        if self._loaded:
-            return
-        
-        async with self._load_lock:
-            db = Database()
-            try:
-                # Load responders
-                responders = await db.fetchall(
-                    "SELECT * FROM autoresponders WHERE enabled = 1"
-                )
-                self.responder_cache.clear()
-                for row in responders:
-                    guild_id = row['guild_id']
-                    if guild_id not in self.responder_cache:
-                        self.responder_cache[guild_id] = []
-                    
-                    self.responder_cache[guild_id].append({
-                        "id": row['id'],
-                        "channel_id": row['channel_id'],
-                        "trigger": row['trigger_text'],
-                        "response": row['response_text'],
-                        "match_type": row['match_type'],
-                        "cooldown": row['cooldown'],
-                        "is_embed": row['is_embed'],
-                        "enabled": row['enabled']
-                    })
-                
-                # Load reacts
-                reacts = await db.fetchall(
-                    "SELECT * FROM autoreacts WHERE enabled = 1"
-                )
-                self.react_cache.clear()
-                for row in reacts:
-                    guild_id = row['guild_id']
-                    if guild_id not in self.react_cache:
-                        self.react_cache[guild_id] = []
-                    
-                    self.react_cache[guild_id].append({
-                        "id": row['id'],
-                        "channel_id": row['channel_id'],
-                        "trigger": row['trigger_text'],
-                        "emoji": row['emoji'],
-                        "match_type": row['match_type'],
-                        "enabled": row['enabled']
-                    })
-                
-                self._loaded = True
-                
-            finally:
-                await db.close()
-
-    def _check_match(self, content: str, trigger: str, match_type: str) -> bool:
-        """Check if content matches trigger based on match type"""
-        if not content or not trigger:
-            return False
-        
-        content_lower = content.lower()
-        trigger_lower = trigger.lower()
-        
-        try:
-            if match_type == "exact":
-                return content_lower == trigger_lower
-            elif match_type == "contains":
-                return trigger_lower in content_lower
-            elif match_type == "startswith":
-                return content_lower.startswith(trigger_lower)
-            elif match_type == "endswith":
-                return content_lower.endswith(trigger_lower)
-            elif match_type == "regex":
-                return bool(re.search(trigger, content, re.IGNORECASE))
-            else:
-                return False
-        except Exception:
-            return False
-
-    def _format_response(self, response: str, message: discord.Message) -> str:
-        """Format response with placeholders"""
-        replacements = {
-            "{user}": message.author.mention,
-            "{username}": message.author.name,
-            "{user.name}": message.author.name,
-            "{user.display_name}": message.author.display_name,
-            "{server}": message.guild.name,
-            "{guild}": message.guild.name,
-            "{user.id}": str(message.author.id),
-            "{channel}": message.channel.mention,
-            "{channel.name}": message.channel.name,
-            "{time}": datetime.utcnow().strftime("%H:%M"),
-            "{date}": datetime.utcnow().strftime("%Y-%m-%d")
-        }
-        for key, value in replacements.items():
-            response = response.replace(key, value)
-        return response
+    async def entries(self, guild_id: int):
+        cached = self.cache.get(guild_id)
+        if not cached or time.monotonic() - cached[0] > 60:
+            rows = [await self.bot.db.fetchall(
+                f"SELECT * FROM {table} WHERE guild_id = ? AND enabled = 1 ORDER BY id", (guild_id,))
+                for table in TABLES.values()]
+            cached = self.cache[guild_id] = (time.monotonic(), *rows)
+        return cached[1], cached[2]
 
     @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        """Handle auto responders and auto reacts"""
+    async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-        
-        await self.load_cache()
-        guild_id = message.guild.id
-        
-        # Process auto responders
-        if guild_id in self.responder_cache:
-            for responder in self.responder_cache[guild_id]:
-                # Check channel restriction
-                if responder["channel_id"] and message.channel.id != responder["channel_id"]:
-                    continue
-                
-                # Check match
-                if not self._check_match(message.content, responder["trigger"], responder["match_type"]):
-                    continue
-                
-                # Check cooldown
-                cooldown_key = f"resp_{responder['id']}_{message.author.id}"
-                now = time.time()
-                if cooldown_key in self.cooldowns:
-                    if now - self.cooldowns[cooldown_key] < responder["cooldown"]:
-                        continue
-                
-                self.cooldowns[cooldown_key] = now
-                
-                # Send response
-                try:
-                    formatted = self._format_response(responder["response"], message)
-                    
-                    if responder["is_embed"]:
-                        embed = discord.Embed(
-                            description=formatted,
-                            color=Colors.PRIMARY,
-                            timestamp=datetime.utcnow()
-                        )
-                        embed.set_footer(text=f"Auto response • Triggered by {message.author.display_name}")
-                        await message.channel.send(embed=embed)
-                    else:
-                        await message.channel.send(formatted)
-                        
-                except discord.Forbidden:
-                    pass
-                except Exception as e:
-                    print(f"Auto responder error: {e}")
-                
-                # Only trigger first matching responder
-                break
-        
-        # Process auto reacts
-        if guild_id in self.react_cache:
-            for react in self.react_cache[guild_id]:
-                # Check channel restriction
-                if react["channel_id"] and message.channel.id != react["channel_id"]:
-                    continue
-                
-                # Check match
-                if self._check_match(message.content, react["trigger"], react["match_type"]):
-                    try:
-                        await message.add_reaction(react["emoji"])
-                    except discord.Forbidden:
-                        pass
-                    except discord.HTTPException:
-                        pass
-                    
-                    # Only react with first matching
+        responders, reacts = await self.entries(message.guild.id)
+        here = (None, 0, message.channel.id)
 
-    # ========== AUTO RESPONDER COMMANDS ==========
-    
-    @commands.hybrid_group(name="autoresponder", aliases=["ar", "ars"])
-    @commands.has_permissions(manage_messages=True)
-    async def autoresponder(self, ctx: commands.Context):
-        """Auto responder commands"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="🤖 Auto Responder Commands",
-                description="```\n,,autoresponder add <trigger> <response>     - Add responder\n,,autoresponder remove <id>                - Remove responder\n,,autoresponder list                       - List all responders\n,,autoresponder edit <id> <new>            - Edit response\n,,autoresponder toggle <id>                - Enable/disable\n,,autoresponder channel <id> [#channel]    - Set channel\n,,autoresponder type <id> <type>           - Set match type\n,,autoresponder cooldown <id> <seconds>    - Set cooldown\n,,autoresponder embed <id>                 - Toggle embed mode\n```",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(
-                name="Match Types",
-                value="`exact`, `contains`, `startswith`, `endswith`, `regex`",
-                inline=False
-            )
-            embed.add_field(
-                name="Placeholders",
-                value="`{user}`, `{username}`, `{server}`, `{channel}`, `{time}`, `{date}`",
-                inline=False
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+        for item in responders:
+            if item["channel_id"] in here and matches(message.content, item["trigger_text"], item["match_type"]):
+                key, now = (item["id"], message.author.id), time.monotonic()
+                if now - self.cooldowns.get(key, -1e9) < (item["cooldown"] or 0):
+                    continue
+                if len(self.cooldowns) > 5000:
+                    self.cooldowns.clear()
+                self.cooldowns[key] = now
+                text = fill(item["response_text"], message)
+                mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
+                try:
+                    if item["is_embed"]:
+                        await message.channel.send(embed=discord.Embed(description=text, color=Colors.PRIMARY))
+                    else:
+                        await message.channel.send(text, allowed_mentions=mentions)
+                except discord.HTTPException as e:
+                    print(f"Auto responder {item['id']} failed: {e}")
+                break  # only the first reply
+
+        emojis = [r["emoji"] for r in reacts if r["channel_id"] in here
+                  and matches(message.content, r["trigger_text"], r["match_type"])]
+        for emoji in list(dict.fromkeys(emojis))[:3]:
+            try:
+                await message.add_reaction(emoji)
+            except discord.HTTPException:
+                pass
+
+    # ========== SHARED COMMAND HELPERS ==========
+    async def reply(self, ctx, text: str):
+        await ctx.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    async def change(self, ctx, kind: str, item_id: int, column: str, value, done: str):
+        """Update one column. Table and column names only ever come from this file."""
+        result = await self.bot.db.execute(
+            f"UPDATE {TABLES[kind]} SET {column} = ? WHERE id = ? AND guild_id = ?", (value, item_id, ctx.guild.id))
+        self.cache.pop(ctx.guild.id, None)
+        await self.reply(ctx, done if result.rowcount else "❌ Nothing with that ID.")
+
+    async def toggle(self, ctx, kind: str, item_id: int):
+        row = await self.bot.db.fetchone(
+            f"SELECT enabled FROM {TABLES[kind]} WHERE id = ? AND guild_id = ?", (item_id, ctx.guild.id))
+        if not row:
+            return await self.reply(ctx, "❌ Nothing with that ID.")
+        new = 0 if row["enabled"] else 1
+        await self.change(ctx, kind, item_id, "enabled", new, f"✅ #{item_id} is now {'on' if new else 'off'}.")
+
+    async def delete(self, ctx, kind: str, item_id: int):
+        result = await self.bot.db.execute(
+            f"DELETE FROM {TABLES[kind]} WHERE id = ? AND guild_id = ?", (item_id, ctx.guild.id))
+        self.cache.pop(ctx.guild.id, None)
+        await self.reply(ctx, "✅ Removed." if result.rowcount else "❌ Nothing with that ID.")
+
+    async def full(self, ctx, table: str) -> bool:
+        if await self.bot.db.fetchval(f"SELECT COUNT(*) FROM {table} WHERE guild_id = ?", (ctx.guild.id,)) < MAX_EACH:
+            return False
+        await self.reply(ctx, f"❌ Limit of {MAX_EACH} reached.")
+        return True
+
+    async def show(self, ctx, kind: str, title: str, describe):
+        rows = await self.bot.db.fetchall(
+            f"SELECT * FROM {TABLES[kind]} WHERE guild_id = ? ORDER BY id", (ctx.guild.id,))
+        lines = []
+        for r in rows:
+            where = f" in <#{r['channel_id']}>" if r["channel_id"] else ""
+            old = " ⚠️ regex no longer supported" if r["match_type"] == "regex" else ""
+            lines.append(f"{'🟢' if r['enabled'] else '⚫'} **#{r['id']}** {r['match_type']}{where}: "
+                         f"`{r['trigger_text'][:40]}` → {describe(r)}{old}")
+        pages, page = [], ""
+        for line in lines:
+            if len(page) + len(line) > 3900:
+                pages.append(page)
+                page = ""
+            page += line + "\n"
+        for number, text in enumerate((pages + [page])[:3], 1):
+            await ctx.send(embed=discord.Embed(title=title if number == 1 else None, color=Colors.PRIMARY,
+                                               description=text or "Nothing set up yet."), ephemeral=True)
+
+    # ========== AUTO RESPONDERS ==========
+    @commands.hybrid_group(name="autoresponder", aliases=["ar", "ars"], fallback="list")
+    async def autoresponder(self, ctx):
+        """List automatic replies."""
+        await self.show(ctx, "responder", "🤖 Auto responders", lambda r: r["response_text"][:50])
 
     @autoresponder.command(name="add")
-    async def ar_add(self, ctx: commands.Context, trigger: str, *, response: str):
-        """Add a new auto responder"""
-        if len(trigger) > 200:
-            return await ctx.send("❌ Trigger too long (max 200 characters).", ephemeral=True)
-        if len(response) > 2000:
-            return await ctx.send("❌ Response too long (max 2000 characters).", ephemeral=True)
-        
-        db = Database()
-        try:
-            cursor = await db.execute(
-                "INSERT INTO autoresponders (guild_id, trigger_text, response_text) VALUES (?, ?, ?)",
-                (ctx.guild.id, trigger, response)
-            )
-            responder_id = cursor.lastrowid
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        
-        embed = discord.Embed(
-            title="✅ Auto Responder Added",
-            description=f"ID: `{responder_id}`",
-            color=Colors.SUCCESS,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Trigger", value=f"```\n{trigger[:100]}\n```", inline=False)
-        embed.add_field(name="Response", value=f"```\n{response[:200]}{'...' if len(response) > 200 else ''}\n```", inline=False)
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @autoresponder.command(name="remove")
-    async def ar_remove(self, ctx: commands.Context, responder_id: int):
-        """Remove an auto responder by ID"""
-        db = Database()
-        try:
-            # Check if exists
-            row = await db.fetchone(
-                "SELECT id FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "DELETE FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto responder `{responder_id}` removed.", ephemeral=True)
-
-    @autoresponder.command(name="list")
-    async def ar_list(self, ctx: commands.Context):
-        """List all auto responders"""
-        db = Database()
-        try:
-            rows = await db.fetchall(
-                "SELECT id, enabled, trigger_text, response_text, match_type, channel_id, cooldown, is_embed FROM autoresponders WHERE guild_id = ? ORDER BY id",
-                (ctx.guild.id,)
-            )
-            
-            if not rows:
-                embed = discord.Embed(
-                    title="🤖 Auto Responders",
-                    description="No auto responders configured.\nUse `,,autoresponder add <trigger> <response>` to add one.",
-                    color=Colors.PRIMARY
-                )
-                return await ctx.send(embed=embed, ephemeral=True)
-            
-            embed = discord.Embed(
-                title="🤖 Auto Responders",
-                description=f"Total: **{len(rows)}**",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            
-            for row in rows:
-                status = "🟢 ON" if row['enabled'] else "🔴 OFF"
-                channel = ctx.guild.get_channel(row['channel_id']) if row['channel_id'] else None
-                channel_text = channel.mention if channel else "Any"
-                embed_type = "📝 Text" if not row['is_embed'] else "🎨 Embed"
-                
-                embed.add_field(
-                    name=f"#{row['id']} [{status}]",
-                    value=f"```\nTrigger: {row['trigger_text'][:50]}\nResponse: {row['response_text'][:80]}{'...' if len(row['response_text']) > 80 else ''}\nType: {row['match_type']} | {embed_type}\nChannel: {channel_text} | Cooldown: {row['cooldown']}s\n```",
-                    inline=False
-                )
-            
-            embed.set_footer(text="Use ,,autoresponder info <id> for details")
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def ar_add(self, ctx, trigger: str, *, response: str):
+        """Add a reply. Put ;; between answers to pick one at random."""
+        if len(trigger) > 200 or len(response) > 2000:
+            return await self.reply(ctx, "❌ Trigger max 200 characters, response max 2000.")
+        if await self.full(ctx, "autoresponders"):
+            return
+        cursor = await self.bot.db.execute(
+            "INSERT INTO autoresponders (guild_id, trigger_text, response_text) VALUES (?, ?, ?)",
+            (ctx.guild.id, trigger, response))
+        self.cache.pop(ctx.guild.id, None)
+        await self.reply(ctx, f"✅ Added #{cursor.lastrowid}. It matches the exact message; "
+                              f"change that with `autoresponder type {cursor.lastrowid} contains`.")
 
     @autoresponder.command(name="edit")
-    async def ar_edit(self, ctx: commands.Context, responder_id: int, *, new_response: str):
-        """Edit a responder's response"""
-        if len(new_response) > 2000:
-            return await ctx.send("❌ Response too long (max 2000 characters).", ephemeral=True)
-        
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoresponders SET response_text = ? WHERE id = ? AND guild_id = ?",
-                (new_response, responder_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto responder `{responder_id}` response updated.", ephemeral=True)
-
-    @autoresponder.command(name="toggle")
-    async def ar_toggle(self, ctx: commands.Context, responder_id: int):
-        """Enable/disable a responder"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT enabled FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            new_state = 0 if row['enabled'] else 1
-            await db.execute(
-                "UPDATE autoresponders SET enabled = ? WHERE id = ?",
-                (new_state, responder_id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto responder `{responder_id}` turned **{'ON' if new_state else 'OFF'}**.", ephemeral=True)
-
-    @autoresponder.command(name="channel")
-    async def ar_channel(self, ctx: commands.Context, responder_id: int, channel: discord.TextChannel = None):
-        """Set a specific channel for the responder (leave empty for any channel)"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoresponders SET channel_id = ? WHERE id = ? AND guild_id = ?",
-                (channel.id if channel else None, responder_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        
-        if channel:
-            await ctx.send(f"✅ Auto responder `{responder_id}` will only work in {channel.mention}", ephemeral=True)
-        else:
-            await ctx.send(f"✅ Auto responder `{responder_id}` will work in **any channel**.", ephemeral=True)
+    async def ar_edit(self, ctx, item_id: int, *, response: str):
+        """Change a reply's text."""
+        await self.change(ctx, "responder", item_id, "response_text", response[:2000], "✅ Updated.")
 
     @autoresponder.command(name="type")
-    async def ar_type(self, ctx: commands.Context, responder_id: int, match_type: str):
-        """Set match type: exact, contains, startswith, endswith, regex"""
-        valid = ["exact", "contains", "startswith", "endswith", "regex"]
-        match_type_lower = match_type.lower()
-        
-        if match_type_lower not in valid:
-            return await ctx.send(f"❌ Invalid type. Use: {', '.join(valid)}", ephemeral=True)
-        
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoresponders SET match_type = ? WHERE id = ? AND guild_id = ?",
-                (match_type_lower, responder_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto responder `{responder_id}` match type: **{match_type_lower}**", ephemeral=True)
+    async def ar_type(self, ctx, item_id: int, match_type: str):
+        """exact, contains, word, startswith, endswith or wildcard."""
+        if match_type.lower() not in MATCH_TYPES:
+            return await self.reply(ctx, "❌ Choose: " + ", ".join(MATCH_TYPES))
+        await self.change(ctx, "responder", item_id, "match_type", match_type.lower(), "✅ Updated.")
+
+    @autoresponder.command(name="channel")
+    async def ar_channel(self, ctx, item_id: int, channel: Optional[discord.TextChannel] = None):
+        """Limit a reply to one channel (leave empty for all)."""
+        await self.change(ctx, "responder", item_id, "channel_id", channel.id if channel else None, "✅ Updated.")
 
     @autoresponder.command(name="cooldown")
-    async def ar_cooldown(self, ctx: commands.Context, responder_id: int, seconds: int):
-        """Set cooldown between responses (in seconds)"""
-        if seconds < 0 or seconds > 300:
-            return await ctx.send("❌ Cooldown must be between 0 and 300 seconds.", ephemeral=True)
-        
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoresponders SET cooldown = ? WHERE id = ? AND guild_id = ?",
-                (seconds, responder_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        
-        status = f"{seconds} seconds" if seconds > 0 else "disabled"
-        await ctx.send(f"✅ Auto responder `{responder_id}` cooldown: **{status}**", ephemeral=True)
+    async def ar_cooldown(self, ctx, item_id: int, seconds: commands.Range[int, 0, 3600]):
+        """Seconds before the same person can trigger it again."""
+        await self.change(ctx, "responder", item_id, "cooldown", seconds, "✅ Updated.")
 
     @autoresponder.command(name="embed")
-    async def ar_embed(self, ctx: commands.Context, responder_id: int):
-        """Toggle embed mode for a responder"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT is_embed FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            new_state = 0 if row['is_embed'] else 1
-            await db.execute(
-                "UPDATE autoresponders SET is_embed = ? WHERE id = ?",
-                (new_state, responder_id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto responder `{responder_id}` embed mode: **{'ON' if new_state else 'OFF'}**", ephemeral=True)
+    async def ar_embed(self, ctx, item_id: int, on: bool):
+        """Send the reply as an embed (yes or no)."""
+        await self.change(ctx, "responder", item_id, "is_embed", int(on), "✅ Updated.")
 
-    @autoresponder.command(name="info")
-    async def ar_info(self, ctx: commands.Context, responder_id: int):
-        """Show detailed information about an auto responder"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT * FROM autoresponders WHERE id = ? AND guild_id = ?",
-                (responder_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto responder `{responder_id}` not found.", ephemeral=True)
-            
-            channel = ctx.guild.get_channel(row['channel_id']) if row['channel_id'] else None
-            
-            embed = discord.Embed(
-                title=f"🤖 Auto Responder #{responder_id}",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Status", value="🟢 Enabled" if row['enabled'] else "🔴 Disabled", inline=True)
-            embed.add_field(name="Match Type", value=row['match_type'], inline=True)
-            embed.add_field(name="Channel", value=channel.mention if channel else "Any", inline=True)
-            embed.add_field(name="Cooldown", value=f"{row['cooldown']}s", inline=True)
-            embed.add_field(name="Embed Mode", value="✅ On" if row['is_embed'] else "❌ Off", inline=True)
-            embed.add_field(name="Trigger", value=f"```\n{row['trigger_text'][:200]}\n```", inline=False)
-            embed.add_field(name="Response", value=f"```\n{row['response_text'][:500]}{'...' if len(row['response_text']) > 500 else ''}\n```", inline=False)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    @autoresponder.command(name="toggle")
+    async def ar_toggle(self, ctx, item_id: int):
+        """Turn a reply on or off."""
+        await self.toggle(ctx, "responder", item_id)
 
+    @autoresponder.command(name="remove")
+    async def ar_remove(self, ctx, item_id: int):
+        """Delete a reply."""
+        await self.delete(ctx, "responder", item_id)
 
-    # ========== AUTO REACT COMMANDS ==========
-    
-    @commands.hybrid_group(name="autoreact", aliases=["areact"])
-    @commands.has_permissions(manage_messages=True)
-    async def autoreact(self, ctx: commands.Context):
-        """Auto react commands"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="😊 Auto React Commands",
-                description="```\n,,autoreact add <emoji> <trigger>     - Add auto react\n,,autoreact remove <id>                - Remove auto react\n,,autoreact list                       - List all auto reacts\n,,autoreact channel <id> [#channel]    - Set channel\n,,autoreact type <id> <type>           - Set match type\n,,autoreact toggle <id>                - Enable/disable\n```",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(
-                name="Match Types",
-                value="`exact`, `contains`, `startswith`, `endswith`, `regex`",
-                inline=False
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+    # ========== AUTO REACTS ==========
+    @commands.hybrid_group(name="autoreact", aliases=["areact"], fallback="list")
+    async def autoreact(self, ctx):
+        """List automatic reactions."""
+        await self.show(ctx, "react", "😊 Auto reactions", lambda r: r["emoji"])
 
     @autoreact.command(name="add")
-    async def areact_add(self, ctx: commands.Context, emoji: str, *, trigger: str):
-        """Add a new auto react"""
+    async def react_add(self, ctx, emoji: str, *, trigger: str):
+        """React with an emoji when a message matches."""
         if len(trigger) > 200:
-            return await ctx.send("❌ Trigger too long (max 200 characters).", ephemeral=True)
-        
-        # Validate emoji
+            return await self.reply(ctx, "❌ Trigger max 200 characters.")
+        if await self.full(ctx, "autoreacts"):
+            return
+        test = await ctx.send(f"Testing {emoji[:100]}", allowed_mentions=discord.AllowedMentions.none())
         try:
-            # Try to convert to emoji (will raise if invalid)
-            await ctx.message.add_reaction(emoji)
-            await ctx.message.remove_reaction(emoji, ctx.bot.user)
-        except Exception:
-            return await ctx.send("❌ Invalid emoji. Please provide a valid emoji.", ephemeral=True)
-        
-        db = Database()
-        try:
-            cursor = await db.execute(
-                "INSERT INTO autoreacts (guild_id, trigger_text, emoji) VALUES (?, ?, ?)",
-                (ctx.guild.id, trigger, emoji)
-            )
-            react_id = cursor.lastrowid
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        
-        embed = discord.Embed(
-            title="✅ Auto React Added",
-            description=f"ID: `{react_id}`",
-            color=Colors.SUCCESS,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Emoji", value=emoji, inline=True)
-        embed.add_field(name="Trigger", value=f"```\n{trigger[:100]}\n```", inline=False)
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @autoreact.command(name="remove")
-    async def areact_remove(self, ctx: commands.Context, react_id: int):
-        """Remove an auto react by ID"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto react `{react_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "DELETE FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto react `{react_id}` removed.", ephemeral=True)
-
-    @autoreact.command(name="list")
-    async def areact_list(self, ctx: commands.Context):
-        """List all auto reacts"""
-        db = Database()
-        try:
-            rows = await db.fetchall(
-                "SELECT id, enabled, trigger_text, emoji, match_type, channel_id FROM autoreacts WHERE guild_id = ? ORDER BY id",
-                (ctx.guild.id,)
-            )
-            
-            if not rows:
-                embed = discord.Embed(
-                    title="😊 Auto Reacts",
-                    description="No auto reacts configured.\nUse `,,autoreact add :emoji: trigger` to add one.",
-                    color=Colors.PRIMARY
-                )
-                return await ctx.send(embed=embed, ephemeral=True)
-            
-            embed = discord.Embed(
-                title="😊 Auto Reacts",
-                description=f"Total: **{len(rows)}**",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            
-            for row in rows:
-                status = "🟢 ON" if row['enabled'] else "🔴 OFF"
-                channel = ctx.guild.get_channel(row['channel_id']) if row['channel_id'] else None
-                channel_text = channel.mention if channel else "Any"
-                
-                embed.add_field(
-                    name=f"#{row['id']} [{status}]",
-                    value=f"```\nEmoji: {row['emoji']}\nTrigger: {row['trigger_text'][:80]}{'...' if len(row['trigger_text']) > 80 else ''}\nType: {row['match_type']} | Channel: {channel_text}\n```",
-                    inline=False
-                )
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
-
-    @autoreact.command(name="channel")
-    async def areact_channel(self, ctx: commands.Context, react_id: int, channel: discord.TextChannel = None):
-        """Set a specific channel for the auto react (leave empty for any channel)"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto react `{react_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoreacts SET channel_id = ? WHERE id = ? AND guild_id = ?",
-                (channel.id if channel else None, react_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        
-        if channel:
-            await ctx.send(f"✅ Auto react `{react_id}` will only work in {channel.mention}", ephemeral=True)
-        else:
-            await ctx.send(f"✅ Auto react `{react_id}` will work in **any channel**.", ephemeral=True)
+            await test.add_reaction(emoji)
+        except discord.HTTPException:
+            return await test.edit(content="❌ I can't react with that emoji.")
+        cursor = await self.bot.db.execute(
+            "INSERT INTO autoreacts (guild_id, trigger_text, emoji) VALUES (?, ?, ?)", (ctx.guild.id, trigger, emoji))
+        self.cache.pop(ctx.guild.id, None)
+        await test.edit(content=f"✅ Added #{cursor.lastrowid}.")
 
     @autoreact.command(name="type")
-    async def areact_type(self, ctx: commands.Context, react_id: int, match_type: str):
-        """Set match type: exact, contains, startswith, endswith, regex"""
-        valid = ["exact", "contains", "startswith", "endswith", "regex"]
-        match_type_lower = match_type.lower()
-        
-        if match_type_lower not in valid:
-            return await ctx.send(f"❌ Invalid type. Use: {', '.join(valid)}", ephemeral=True)
-        
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT id FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto react `{react_id}` not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE autoreacts SET match_type = ? WHERE id = ? AND guild_id = ?",
-                (match_type_lower, react_id, ctx.guild.id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto react `{react_id}` match type: **{match_type_lower}**", ephemeral=True)
+    async def react_type(self, ctx, item_id: int, match_type: str):
+        """exact, contains, word, startswith, endswith or wildcard."""
+        if match_type.lower() not in MATCH_TYPES:
+            return await self.reply(ctx, "❌ Choose: " + ", ".join(MATCH_TYPES))
+        await self.change(ctx, "react", item_id, "match_type", match_type.lower(), "✅ Updated.")
+
+    @autoreact.command(name="channel")
+    async def react_channel(self, ctx, item_id: int, channel: Optional[discord.TextChannel] = None):
+        """Limit a reaction to one channel (leave empty for all)."""
+        await self.change(ctx, "react", item_id, "channel_id", channel.id if channel else None, "✅ Updated.")
 
     @autoreact.command(name="toggle")
-    async def areact_toggle(self, ctx: commands.Context, react_id: int):
-        """Enable/disable an auto react"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT enabled FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto react `{react_id}` not found.", ephemeral=True)
-            
-            new_state = 0 if row['enabled'] else 1
-            await db.execute(
-                "UPDATE autoreacts SET enabled = ? WHERE id = ?",
-                (new_state, react_id)
-            )
-        finally:
-            await db.close()
-        
-        self._loaded = False
-        await ctx.send(f"✅ Auto react `{react_id}` turned **{'ON' if new_state else 'OFF'}**.", ephemeral=True)
+    async def react_toggle(self, ctx, item_id: int):
+        """Turn a reaction on or off."""
+        await self.toggle(ctx, "react", item_id)
 
-    @autoreact.command(name="info")
-    async def areact_info(self, ctx: commands.Context, react_id: int):
-        """Show detailed information about an auto react"""
-        db = Database()
-        try:
-            row = await db.fetchone(
-                "SELECT * FROM autoreacts WHERE id = ? AND guild_id = ?",
-                (react_id, ctx.guild.id)
-            )
-            if not row:
-                return await ctx.send(f"❌ Auto react `{react_id}` not found.", ephemeral=True)
-            
-            channel = ctx.guild.get_channel(row['channel_id']) if row['channel_id'] else None
-            
-            embed = discord.Embed(
-                title=f"😊 Auto React #{react_id}",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Status", value="🟢 Enabled" if row['enabled'] else "🔴 Disabled", inline=True)
-            embed.add_field(name="Emoji", value=row['emoji'], inline=True)
-            embed.add_field(name="Match Type", value=row['match_type'], inline=True)
-            embed.add_field(name="Channel", value=channel.mention if channel else "Any", inline=True)
-            embed.add_field(name="Trigger", value=f"```\n{row['trigger_text'][:200]}\n```", inline=False)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    @autoreact.command(name="remove")
+    async def react_remove(self, ctx, item_id: int):
+        """Delete a reaction."""
+        await self.delete(ctx, "react", item_id)
 
 
-# ========== SETUP FUNCTION ==========
-async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
-    cog = AutoResponders(bot)
-    await bot.add_cog(cog)
-    await cog.load_cache()
-    print("✅ AutoResponders cog loaded")
+async def setup(bot):
+    await bot.add_cog(AutoResponders(bot))

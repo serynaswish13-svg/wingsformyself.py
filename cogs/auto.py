@@ -1,380 +1,238 @@
-import discord
-from discord.ext import commands
-from discord.ui import Modal, TextInput, View, Button
-from systems.database import Database
-from config import Colors
-from datetime import datetime, timedelta
-import asyncio
-import re
 import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
 
-# ========== SCHEDULED MESSAGES COG ==========
+import discord
+from discord.ext import commands, tasks
+
+from config import Colors
+
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+GRACE = timedelta(hours=1)  # how late a timed message may still go out after downtime
+MAX_PER_SERVER = 25
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def target_today(row: dict, now: datetime, zone: ZoneInfo) -> datetime:
+    """Today's send time for a daily/weekly schedule, as naive UTC."""
+    hour, minute = map(int, row["time"].split(":"))
+    local = now.replace(tzinfo=timezone.utc).astimezone(zone)
+    wanted = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return wanted.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def is_due(row: dict, now: datetime, zone: ZoneInfo) -> bool:
+    last = datetime.fromisoformat(str(row["last_run"])) if row["last_run"] else None
+    kind, every = row["interval_type"] or "daily", row["interval_value"] or 1
+    if kind in ("minutes", "hourly"):
+        gap = timedelta(minutes=every) if kind == "minutes" else timedelta(hours=every)
+        return last is None or now - last >= gap
+    target = target_today(row, now, zone)
+    if not target <= now < target + GRACE or (last and last >= target):
+        return False
+    today = DAYS[now.replace(tzinfo=timezone.utc).astimezone(zone).weekday()]
+    return kind == "daily" or today in (row["days"] or "").split(",")
+
+
 class ScheduledMessages(commands.Cog):
+    """Messages that post themselves, in your server's time zone."""
+
     def __init__(self, bot):
         self.bot = bot
-        self.scheduler_task = bot.loop.create_task(self.run_scheduler())
+        self.last_sent = {}  # schedule id -> message id
 
-    def cog_unload(self):
-        self.scheduler_task.cancel()
+    async def cog_load(self):
+        self.send_due.start()
 
-    async def run_scheduler(self):
-        await self.bot.wait_until_ready()
-        while not self.bot.is_closed():
+    async def cog_unload(self):
+        self.send_due.cancel()
+
+    async def cog_check(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        if not ctx.author.guild_permissions.manage_guild:
+            raise commands.MissingPermissions(["manage_guild"])
+        return True
+
+    async def zone(self, guild_id: int) -> ZoneInfo:
+        row = await self.bot.db.fetchone(
+            "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = 'timezone'", (guild_id,))
+        try:
+            return ZoneInfo(row["value"] if row else "UTC")
+        except Exception:
+            return ZoneInfo("UTC")
+
+    async def find(self, ctx, schedule_id: int) -> Optional[dict]:
+        row = await self.bot.db.fetchone(
+            "SELECT * FROM scheduled_messages WHERE id = ? AND guild_id = ?", (schedule_id, ctx.guild.id))
+        if not row:
+            await ctx.send("❌ No schedule with that ID.", ephemeral=True)
+        return row
+
+    # ========== SENDING ==========
+    async def deliver(self, row: dict, channel) -> discord.Message:
+        guild, now = channel.guild, datetime.now(await self.zone(channel.guild.id))
+        text = row["content"]
+        for key, value in {"{server}": guild.name, "{membercount}": guild.member_count,
+                           "{time}": now.strftime("%I:%M %p"), "{date}": now.strftime("%B %d, %Y")}.items():
+            text = text.replace(key, str(value))
+        if row["is_embed"]:
+            return await channel.send(embed=discord.Embed.from_dict(json.loads(text)))
+        author = guild.get_member(row["created_by"])
+        may_ping = bool(author and channel.permissions_for(author).mention_everyone)
+        return await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions(
+            everyone=may_ping, roles=may_ping, users=True))
+
+    @tasks.loop(seconds=30)
+    async def send_due(self):
+        now = utc_now()
+        for row in await self.bot.db.fetchall("SELECT * FROM scheduled_messages WHERE active = 1"):
+            guild = self.bot.get_guild(row["guild_id"])
+            if not guild:
+                continue
             try:
-                db = Database()
-                now = datetime.utcnow()
-                
-                # Get all active schedules
-                schedules = await db.fetchall("SELECT * FROM scheduled_messages WHERE active=1")
-                
-                for schedule in schedules:
-                    # Parse schedule data
-                    if hasattr(schedule, 'keys'):
-                        sched = schedule
-                    else:
-                        sched = {
-                            'id': schedule[0], 'guild_id': schedule[1], 'channel_id': schedule[2],
-                            'time': schedule[3], 'content': schedule[4], 'days': schedule[5],
-                            'is_embed': schedule[6], 'active': schedule[7], 'last_run': schedule[8],
-                            'interval_type': schedule[9] if len(schedule) > 9 else 'daily',
-                            'interval_value': schedule[10] if len(schedule) > 10 else 1
-                        }
-                    
-                    # Check if schedule should run
-                    should_run = False
-                    last_run = None
-                    
-                    if sched.get('last_run'):
-                        try:
-                            last_run = datetime.fromisoformat(sched['last_run']) if isinstance(sched['last_run'], str) else sched['last_run']
-                        except:
-                            last_run = None
-                    
-                    # Check by interval type
-                    interval_type = sched.get('interval_type', 'daily')
-                    
-                    if interval_type == 'minutes':
-                        # Run every X minutes
-                        minutes = sched.get('interval_value', 5)
-                        if last_run:
-                            minutes_since = (now - last_run).total_seconds() / 60
-                            if minutes_since >= minutes:
-                                should_run = True
-                        else:
-                            should_run = True
-                    
-                    elif interval_type == 'hourly':
-                        # Run every X hours
-                        hours = sched.get('interval_value', 1)
-                        if last_run:
-                            hours_since = (now - last_run).total_seconds() / 3600
-                            if hours_since >= hours:
-                                should_run = True
-                        else:
-                            should_run = True
-                    
-                    elif interval_type == 'daily':
-                        # Run at specific time each day
-                        current_time = now.strftime("%H:%M")
-                        if current_time == sched['time']:
-                            if last_run:
-                                if last_run.date() != now.date():
-                                    should_run = True
-                            else:
-                                should_run = True
-                    
-                    elif interval_type == 'weekly':
-                        # Run on specific days at specific time
-                        current_time = now.strftime("%H:%M")
-                        current_day = now.strftime("%A").lower()
-                        if current_time == sched['time']:
-                            days = sched['days'].split(',') if sched['days'] else []
-                            if current_day in days:
-                                if last_run:
-                                    if last_run.date() != now.date():
-                                        should_run = True
-                                else:
-                                    should_run = True
-                    
-                    # Send message if should run
-                    if should_run:
-                        guild = self.bot.get_guild(sched['guild_id'])
-                        if guild:
-                            channel = guild.get_channel(sched['channel_id'])
-                            if channel:
-                                # Replace placeholders
-                                content = sched['content']
-                                content = content.replace("{server}", guild.name)
-                                content = content.replace("{membercount}", str(guild.member_count))
-                                content = content.replace("{time}", now.strftime("%I:%M %p"))
-                                content = content.replace("{date}", now.strftime("%B %d, %Y"))
-                                
-                                # Send as embed or normal message
-                                try:
-                                    if sched['is_embed']:
-                                        try:
-                                            data = json.loads(content)
-                                            embed = discord.Embed.from_dict(data)
-                                            await channel.send(embed=embed)
-                                        except:
-                                            await channel.send(content)
-                                    else:
-                                        await channel.send(content)
-                                    
-                                    # Update last run time
-                                    await db.execute("UPDATE scheduled_messages SET last_run=? WHERE id=?", (now.isoformat(), sched['id']))
-                                    print(f"[SCHEDULER] Sent message ID {sched['id']} at {now}")
-                                except Exception as send_error:
-                                    print(f"[SCHEDULER] Failed to send message ID {sched['id']}: {send_error}")
-                
-                await db.close()
-            except Exception as e:
-                print(f"Scheduler error: {e}")
-            
-            await asyncio.sleep(10)  # Check every 10 seconds for better accuracy
+                if not is_due(row, now, await self.zone(guild.id)):
+                    continue
+                channel = guild.get_channel(row["channel_id"])
+                if not channel:
+                    await self.bot.db.execute("UPDATE scheduled_messages SET active = 0 WHERE id = ?", (row["id"],))
+                    continue
+                # Marked first, so a failing send isn't retried every 30 seconds
+                await self.bot.db.execute(
+                    "UPDATE scheduled_messages SET last_run = ? WHERE id = ?", (now.isoformat(), row["id"]))
+                repeating = row["interval_type"] in ("minutes", "hourly")
+                if repeating and channel.last_message_id and channel.last_message_id == self.last_sent.get(row["id"]):
+                    continue  # nobody has spoken since last time: don't stack copies
+                self.last_sent[row["id"]] = (await self.deliver(row, channel)).id
+            except Exception as e:  # one bad schedule must not stop the rest
+                print(f"[SCHEDULER] #{row['id']} failed: {e}")
 
+    @send_due.before_loop
+    async def before_send(self):
+        await self.bot.wait_until_ready()
 
-# ========== MAIN AUTO COG ==========
-class Auto(commands.Cog):
-    def __init__(self, bot):
-        self.bot = bot
-
-    # ========== SCHEDULED MESSAGES COMMANDS ==========
-    @commands.group(name="schedule", aliases=["sched"], invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
+    # ========== COMMANDS ==========
+    @commands.hybrid_group(name="schedule", aliases=["sched"], fallback="list")
     async def schedule(self, ctx):
-        """Schedule recurring messages"""
-        embed = discord.Embed(
-            title="📅 Schedule Commands",
-            description="```\n,,schedule daily #channel HH:MM <message> - Daily at specific time\n"
-            ",,schedule hourly #channel <hours> <message> - Every X hours\n"
-            ",,schedule minutes #channel <minutes> <message> - Every X minutes\n"
-            ",,schedule weekly #channel HH:MM <days> <message> - Weekly on specific days\n"
-            ",,schedule embed #channel <type> <time> <json> - Add scheduled embed\n"
-            ",,schedule list - List all schedules\n"
-            ",,schedule remove <id> - Remove a schedule\n"
-            ",,schedule toggle <id> - Enable/disable a schedule\n\n"
-            "Examples:\n"
-            "  ,,schedule daily #general 09:00 Good morning!\n"
-            "  ,,schedule hourly #announcements 2 @everyone Reminder!\n"
-            "  ,,schedule minutes #bot-commands 30 Check this out!\n"
-            "  ,,schedule weekly #general 18:00 monday,wednesday,friday Weekly meeting!\n```",
-            color=Colors.PRIMARY
-        )
+        """Show scheduled messages."""
+        rows = await self.bot.db.fetchall(
+            "SELECT * FROM scheduled_messages WHERE guild_id = ? ORDER BY id", (ctx.guild.id,))
+        zone, p = await self.zone(ctx.guild.id), ctx.clean_prefix
+        embed = discord.Embed(title="📅 Scheduled messages", color=Colors.PRIMARY, description=(
+            f"Time zone: **{zone.key}**\nAdd one with `{p}schedule daily #channel 09:00 Good morning!`\n"
+            f"Other kinds: `weekly`, `hourly`, `minutes`"))
+        for row in rows[:MAX_PER_SERVER]:
+            kind, every = row["interval_type"], row["interval_value"]
+            when = {"daily": f"daily at {row['time']}", "weekly": f"{row['days']} at {row['time']}",
+                    "hourly": f"every {every}h", "minutes": f"every {every}m"}.get(kind, kind)
+            embed.add_field(name=f"{'▶️' if row['active'] else '⏸️'} #{row['id']} • {when}"[:256], inline=False,
+                            value=f"<#{row['channel_id']}> {row['content'][:80]}")
         await ctx.send(embed=embed, ephemeral=True)
+
+    async def add(self, ctx, channel, kind, message, clock="00:00", every=1, days=""):
+        if not channel.permissions_for(ctx.author).send_messages:
+            return await ctx.send("❌ You can't post in that channel.", ephemeral=True)
+        count = await self.bot.db.fetchval(
+            "SELECT COUNT(*) FROM scheduled_messages WHERE guild_id = ?", (ctx.guild.id,))
+        if count >= MAX_PER_SERVER:
+            return await ctx.send(f"❌ Limit of {MAX_PER_SERVER} schedules reached.", ephemeral=True)
+        is_embed = 0
+        if message.lstrip().startswith("{") and message.rstrip().endswith("}"):
+            try:
+                if not len(discord.Embed.from_dict(json.loads(message))):
+                    raise ValueError("the embed is empty")
+                is_embed = 1
+            except Exception as e:
+                if '"' in message:  # it was meant to be JSON, not a {server} placeholder
+                    return await ctx.send(f"❌ Bad embed JSON: {e}", ephemeral=True)
+        last_run = None
+        if kind in ("daily", "weekly"):
+            now = utc_now()
+            row = {"time": clock}
+            if target_today(row, now, await self.zone(ctx.guild.id)) <= now:
+                last_run = now.isoformat()  # today's time has passed: start next time
+        cursor = await self.bot.db.execute(
+            "INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, "
+            "created_by, interval_type, interval_value, last_run) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+            (ctx.guild.id, channel.id, message, clock, is_embed, days, ctx.author.id, kind, every, last_run))
+        await ctx.send(f"✅ Schedule #{cursor.lastrowid} added for {channel.mention}. "
+                       f"Preview it with `{ctx.clean_prefix}schedule test {cursor.lastrowid}`.", ephemeral=True)
+
+    async def clock(self, ctx, text: str) -> Optional[str]:
+        match = CLOCK.fullmatch(text)
+        if match:
+            return f"{int(match[1]):02d}:{match[2]}"
+        await ctx.send("❌ Use 24-hour time, like 09:00 or 18:30.", ephemeral=True)
 
     @schedule.command(name="daily")
-    async def sched_daily(self, ctx, channel: discord.TextChannel, time: str, *, message: str):
-        """Schedule a daily message at specific time (HH:MM)"""
-        if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time):
-            return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
-        
-        db = Database()
-        cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-            VALUES (?, ?, ?, ?, 0, 1, '', ?, 'daily', 1)
-        """, (ctx.guild.id, channel.id, message, time, ctx.author.id))
-        
-        schedule_id = cursor.lastrowid
-        await db.close()
-        
-        await ctx.send(f"✅ Daily message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}\nMessage: {message[:50]}...", ephemeral=True)
-
-    @schedule.command(name="hourly")
-    async def sched_hourly(self, ctx, channel: discord.TextChannel, hours: int, *, message: str):
-        """Schedule a message every X hours"""
-        if hours < 1 or hours > 24:
-            return await ctx.send("Hours must be between 1 and 24.", ephemeral=True)
-        
-        db = Database()
-        cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-            VALUES (?, ?, ?, '00:00', 0, 1, '', ?, 'hourly', ?)
-        """, (ctx.guild.id, channel.id, message, ctx.author.id, hours))
-        
-        schedule_id = cursor.lastrowid
-        await db.close()
-        
-        await ctx.send(f"✅ Hourly message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nEvery: {hours} hour(s)\nMessage: {message[:50]}...", ephemeral=True)
-
-    @schedule.command(name="minutes")
-    async def sched_minutes(self, ctx, channel: discord.TextChannel, minutes: int, *, message: str):
-        """Schedule a message every X minutes"""
-        if minutes < 1 or minutes > 60:
-            return await ctx.send("Minutes must be between 1 and 60.", ephemeral=True)
-        
-        db = Database()
-        cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-            VALUES (?, ?, ?, '00:00', 0, 1, '', ?, 'minutes', ?)
-        """, (ctx.guild.id, channel.id, message, ctx.author.id, minutes))
-        
-        schedule_id = cursor.lastrowid
-        await db.close()
-        
-        await ctx.send(f"✅ Minute-based message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nEvery: {minutes} minute(s)\nMessage: {message[:50]}...", ephemeral=True)
+    async def daily(self, ctx, channel: discord.TextChannel, time: str, *, message: str):
+        """Send every day at a time."""
+        if clock := await self.clock(ctx, time):
+            await self.add(ctx, channel, "daily", message, clock=clock)
 
     @schedule.command(name="weekly")
-    async def sched_weekly(self, ctx, channel: discord.TextChannel, time: str, days: str, *, message: str):
-        """Schedule a weekly message on specific days"""
-        if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time):
-            return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
-        
-        valid_days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-        day_list = [d.strip().lower() for d in days.split(",")]
-        
-        for d in day_list:
-            if d not in valid_days:
-                return await ctx.send(f"Invalid day: {d}. Use: monday, tuesday, etc.", ephemeral=True)
-        
-        days_str = ",".join(day_list)
-        
-        db = Database()
-        cursor = await db.execute("""
-            INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-            VALUES (?, ?, ?, ?, 0, 1, ?, ?, 'weekly', 1)
-        """, (ctx.guild.id, channel.id, message, time, days_str, ctx.author.id))
-        
-        schedule_id = cursor.lastrowid
-        await db.close()
-        
-        await ctx.send(f"✅ Weekly message scheduled!\nID: `{schedule_id}`\nChannel: {channel.mention}\nTime: {time}\nDays: {days_str}\nMessage: {message[:50]}...", ephemeral=True)
+    async def weekly(self, ctx, channel: discord.TextChannel, time: str, days: str, *, message: str):
+        """Send on certain days, e.g. monday,friday."""
+        names = [d.strip().lower() for d in days.split(",") if d.strip()]
+        full = [next((day for day in DAYS if len(n) >= 3 and day.startswith(n)), None) for n in names]
+        if not full or None in full:
+            return await ctx.send("❌ Days look like `monday,friday` or `mon,fri`.", ephemeral=True)
+        if clock := await self.clock(ctx, time):
+            await self.add(ctx, channel, "weekly", message, clock=clock, days=",".join(full))
 
-    @schedule.command(name="embed")
-    async def sched_embed(self, ctx, channel: discord.TextChannel, schedule_type: str, time_or_interval: str, *, embed_json: str):
-        """Add a scheduled embed message"""
-        
-        # Validate JSON
+    @schedule.command(name="hourly")
+    async def hourly(self, ctx, channel: discord.TextChannel, hours: commands.Range[int, 1, 168], *, message: str):
+        """Send every few hours."""
+        await self.add(ctx, channel, "hourly", message, every=hours)
+
+    @schedule.command(name="minutes")
+    async def minutes(self, ctx, channel: discord.TextChannel, minutes: commands.Range[int, 5, 720], *,
+                      message: str):
+        """Send every few minutes (5 or more)."""
+        await self.add(ctx, channel, "minutes", message, every=minutes)
+
+    @schedule.command(name="timezone")
+    async def set_timezone(self, ctx, name: str):
+        """Set the time zone, e.g. America/Chicago."""
         try:
-            data = json.loads(embed_json)
-            discord.Embed.from_dict(data)
-        except Exception as e:
-            return await ctx.send(f"Invalid embed JSON: {e}", ephemeral=True)
-        
-        db = Database()
-        
-        if schedule_type == "daily":
-            if not re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time_or_interval):
-                return await ctx.send("Invalid time format. Use HH:MM (24-hour)", ephemeral=True)
-            
-            cursor = await db.execute("""
-                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-                VALUES (?, ?, ?, ?, 1, 1, '', ?, 'daily', 1)
-            """, (ctx.guild.id, channel.id, embed_json, time_or_interval, ctx.author.id))
-        
-        elif schedule_type == "hourly":
-            hours = int(time_or_interval)
-            if hours < 1 or hours > 24:
-                return await ctx.send("Hours must be between 1 and 24.", ephemeral=True)
-            
-            cursor = await db.execute("""
-                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-                VALUES (?, ?, ?, '00:00', 1, 1, '', ?, 'hourly', ?)
-            """, (ctx.guild.id, channel.id, embed_json, ctx.author.id, hours))
-        
-        elif schedule_type == "minutes":
-            minutes = int(time_or_interval)
-            if minutes < 1 or minutes > 60:
-                return await ctx.send("Minutes must be between 1 and 60.", ephemeral=True)
-            
-            cursor = await db.execute("""
-                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-                VALUES (?, ?, ?, '00:00', 1, 1, '', ?, 'minutes', ?)
-            """, (ctx.guild.id, channel.id, embed_json, ctx.author.id, minutes))
-        
-        elif schedule_type == "weekly":
-            days = time_or_interval
-            valid_days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-            day_list = [d.strip().lower() for d in days.split(",")]
-            
-            for d in day_list:
-                if d not in valid_days:
-                    return await ctx.send(f"Invalid day: {d}", ephemeral=True)
-            
-            days_str = ",".join(day_list)
-            
-            cursor = await db.execute("""
-                INSERT INTO scheduled_messages (guild_id, channel_id, content, time, is_embed, active, days, created_by, interval_type, interval_value)
-                VALUES (?, ?, ?, '00:00', 1, 1, ?, ?, 'weekly', 1)
-            """, (ctx.guild.id, channel.id, embed_json, days_str, ctx.author.id))
-        else:
-            return await ctx.send("Invalid schedule type. Use: daily, hourly, minutes, weekly", ephemeral=True)
-        
-        schedule_id = cursor.lastrowid
-        await db.close()
-        
-        await ctx.send(f"✅ Scheduled embed added!\nID: `{schedule_id}`\nChannel: {channel.mention}\nType: {schedule_type}", ephemeral=True)
+            ZoneInfo(name)
+        except Exception:
+            return await ctx.send("❌ Use a name like `America/Chicago` or `Europe/London`.", ephemeral=True)
+        await self.bot.db.execute(
+            "INSERT INTO guild_settings (guild_id, setting, value) VALUES (?, 'timezone', ?) "
+            "ON CONFLICT(guild_id, setting) DO UPDATE SET value = excluded.value", (ctx.guild.id, name))
+        await ctx.send(f"✅ Times are now {name}. It's {datetime.now(ZoneInfo(name)):%H:%M} there.", ephemeral=True)
 
-    @schedule.command(name="list")
-    async def sched_list(self, ctx):
-        """List all scheduled messages"""
-        db = Database()
-        schedules = await db.fetchall("SELECT * FROM scheduled_messages WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not schedules:
-            return await ctx.send("No scheduled messages.", ephemeral=True)
-        
-        embed = discord.Embed(title="📅 Scheduled Messages", color=Colors.PRIMARY)
-        for s in schedules:
-            if hasattr(s, 'keys'):
-                s_dict = s
-            else:
-                s_dict = {
-                    'id': s[0], 'channel_id': s[2], 'content': s[4],
-                    'interval_type': s[9] if len(s) > 9 else 'daily',
-                    'interval_value': s[10] if len(s) > 10 else 1,
-                    'time': s[3], 'days': s[5], 'active': s[7]
-                }
-            
-            channel = ctx.guild.get_channel(s_dict['channel_id'])
-            status = "✅ Active" if s_dict['active'] else "⏸️ Disabled"
-            
-            # Format schedule info
-            if s_dict['interval_type'] == 'daily':
-                schedule_info = f"Daily at {s_dict['time']}"
-            elif s_dict['interval_type'] == 'hourly':
-                schedule_info = f"Every {s_dict['interval_value']} hour(s)"
-            elif s_dict['interval_type'] == 'minutes':
-                schedule_info = f"Every {s_dict['interval_value']} minute(s)"
-            elif s_dict['interval_type'] == 'weekly':
-                schedule_info = f"Weekly on {s_dict['days']} at {s_dict['time']}"
-            else:
-                schedule_info = "Unknown"
-            
-            embed.add_field(
-                name=f"ID: {s_dict['id']} - {status}",
-                value=f"Channel: {channel.mention if channel else 'Unknown'}\nSchedule: {schedule_info}\nContent: {s_dict['content'][:50]}...",
-                inline=False
-            )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @schedule.command(name="remove")
-    async def sched_remove(self, ctx, schedule_id: int):
-        """Remove a scheduled message"""
-        db = Database()
-        await db.execute("DELETE FROM scheduled_messages WHERE id=? AND guild_id=?", (schedule_id, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"✅ Removed scheduled message ID: {schedule_id}", ephemeral=True)
+    @schedule.command(name="test")
+    async def test(self, ctx, schedule_id: int):
+        """Preview a scheduled message here, without pinging."""
+        if row := await self.find(ctx, schedule_id):
+            row = {**row, "created_by": 0}
+            await self.deliver(row, ctx.channel)
+            if ctx.interaction:
+                await ctx.send("✅ Preview sent.", ephemeral=True)
 
     @schedule.command(name="toggle")
-    async def sched_toggle(self, ctx, schedule_id: int):
-        """Enable/disable a scheduled message"""
-        db = Database()
-        schedule = await db.fetch("SELECT active FROM scheduled_messages WHERE id=? AND guild_id=?", (schedule_id, ctx.guild.id))
-        
-        if not schedule:
-            await db.close()
-            return await ctx.send("Schedule not found.", ephemeral=True)
-        
-        current = schedule[0] if not hasattr(schedule, 'keys') else schedule['active']
-        new_state = not current
-        await db.execute("UPDATE scheduled_messages SET active=? WHERE id=?", (1 if new_state else 0, schedule_id))
-        await db.close()
-        
-        await ctx.send(f"✅ Schedule ID {schedule_id} {'activated' if new_state else 'deactivated'}", ephemeral=True)
+    async def toggle(self, ctx, schedule_id: int):
+        """Pause or resume a schedule."""
+        if row := await self.find(ctx, schedule_id):
+            await self.bot.db.execute(
+                "UPDATE scheduled_messages SET active = ? WHERE id = ?", (0 if row["active"] else 1, schedule_id))
+            await ctx.send(f"✅ #{schedule_id} {'paused' if row['active'] else 'resumed'}.", ephemeral=True)
+
+    @schedule.command(name="remove")
+    async def remove(self, ctx, schedule_id: int):
+        """Delete a schedule."""
+        if await self.find(ctx, schedule_id):
+            await self.bot.db.execute("DELETE FROM scheduled_messages WHERE id = ?", (schedule_id,))
+            await ctx.send(f"✅ Removed #{schedule_id}.", ephemeral=True)
 
 
 async def setup(bot):
-    await bot.add_cog(Auto(bot))
+    await bot.add_cog(ScheduledMessages(bot))
