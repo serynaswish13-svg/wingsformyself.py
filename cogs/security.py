@@ -1,300 +1,318 @@
+import asyncio
+import json
+import time
+
 import discord
 from discord.ext import commands
-from systems.database import Database
+
+from cogs.moderation import DANGEROUS, change_overwrite
 from config import Colors
-from datetime import datetime, timedelta
-import asyncio
-from collections import defaultdict
+from utils.checks import has_fake_permission
+
+WINDOW = 60  # seconds
+Action = discord.AuditLogAction
+WATCHED = {
+    Action.ban: "bans", Action.kick: "kicks", Action.member_prune: "member prune",
+    Action.channel_delete: "channel deletes", Action.channel_create: "channel creates",
+    Action.role_delete: "role deletes", Action.role_create: "role creates",
+    Action.webhook_create: "webhook creates",
+}
+PUNISHMENTS = ("strip", "kick", "ban", "none")
+LOCKED = ("send_messages", "send_messages_in_threads")
+
 
 class Security(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.raid_cache = defaultdict(list)
-        self.cleanup_task = bot.loop.create_task(self.cleanup_raid_cache())
+        self.history = {}  # (guild_id, user_id) -> [(time, action, target)]
+        self.deleted = {}  # channel/role id -> (time, object, member ids)
+        self.tripped = {}  # (guild_id, user_id) -> time
 
-    async def cog_unload(self):
-        self.cleanup_task.cancel()
+    # ========== DATA ==========
+    async def setting(self, guild_id: int, name: str, default: str = "") -> str:
+        row = await self.bot.db.fetchone(
+            "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = ?", (guild_id, name))
+        return row["value"] if row and row["value"] else default
 
-    async def cleanup_raid_cache(self):
-        await self.bot.wait_until_ready()
-        while not self.bot.is_closed():
-            try:
-                now = datetime.utcnow()
-                for key in list(self.raid_cache.keys()):
-                    self.raid_cache[key] = [t for t in self.raid_cache[key] if (now - t).total_seconds() < 60]
-                    if not self.raid_cache[key]:
-                        del self.raid_cache[key]
-            except:
-                pass
-            await asyncio.sleep(30)
+    async def save(self, guild_id: int, name: str, value: str):
+        await self.bot.db.execute(
+            "INSERT INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, setting) DO UPDATE SET value = excluded.value", (guild_id, name, value))
 
-    # ========== ANTI-NUKE LISTENERS ==========
-    @commands.Cog.listener()
-    async def on_guild_channel_create(self, channel):
-        await self._check_raid(channel.guild, "channel_create")
+    async def enabled(self, guild_id: int) -> bool:
+        row = await self.bot.db.fetchone("SELECT raid_mode FROM guild_config WHERE guild_id = ?", (guild_id,))
+        return bool(row and row["raid_mode"])
+
+    async def threshold(self, guild_id: int) -> int:
+        value = await self.setting(guild_id, "raid_threshold")
+        return int(value) if value.isdecimal() else 5
+
+    async def trusted(self, guild_id: int) -> set:
+        ids = await self.setting(guild_id, "antinuke_trusted") or await self.setting(guild_id, "whitelist_user")
+        return {int(i) for i in ids.split(",") if i.isdecimal()}
+
+    async def record(self, guild_id: int, user_id: int, text: str):
+        await self.bot.db.execute(
+            "INSERT INTO security_logs (guild_id, user_id, action) VALUES (?, ?, ?)", (guild_id, user_id, text))
+
+    # ========== DETECTION ==========
+    def remember(self, item, member_ids=()):
+        now = time.monotonic()
+        self.deleted = {k: v for k, v in self.deleted.items() if now - v[0] < 600}
+        self.deleted[item.id] = (now, item, list(member_ids))
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel):
-        await self._log_security(channel.guild, "channel_delete", f"#{channel.name} deleted")
-        await self._check_raid(channel.guild, "channel_delete")
-
-    @commands.Cog.listener()
-    async def on_guild_role_create(self, role):
-        await self._check_raid(role.guild, "role_create")
+        self.remember(channel)
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role):
-        await self._log_security(role.guild, "role_delete", f"{role.name} deleted")
-        await self._check_raid(role.guild, "role_delete")
+        self.remember(role, [m.id for m in role.members])
 
     @commands.Cog.listener()
-    async def on_member_ban(self, guild, user):
-        await self._check_raid(guild, "ban")
-        await self._log_security(guild, "user_ban", f"{user} banned")
-
-    @commands.Cog.listener()
-    async def on_member_remove(self, member):
-        async for entry in member.guild.audit_logs(limit=5, action=discord.AuditLogAction.kick):
-            if entry.target.id == member.id and (datetime.utcnow() - entry.created_at).total_seconds() < 5:
-                await self._log_security(member.guild, "user_kick", f"{member} kicked by {entry.user}")
-                await self._check_raid(member.guild, "kick")
-                break
-
-    async def _check_raid(self, guild, action_type):
-        db = Database()
-        config = await db.fetch(
-            "SELECT raid_mode FROM guild_config WHERE guild_id=?",
-            (guild.id,)
-        )
-        await db.close()
-        
-        if not config or not config['raid_mode']:
+    async def on_audit_log_entry_create(self, entry):
+        """Discord tells us who did it, so only that person is counted and punished."""
+        guild, user_id = entry.guild, entry.user_id
+        if entry.action not in WATCHED or user_id in (None, self.bot.user.id, guild.owner_id):
+            return
+        if not await self.enabled(guild.id) or user_id in await self.trusted(guild.id):
             return
 
-        now = datetime.utcnow()
-        key = f"{guild.id}_{action_type}"
-        self.raid_cache[key].append(now)
-        self.raid_cache[key] = [t for t in self.raid_cache[key] if (now - t).total_seconds() < 60]
+        now, key = time.monotonic(), (guild.id, user_id)
+        history = [h for h in self.history.get(key, []) if now - h[0] < WINDOW]
+        history.append((now, entry.action, getattr(entry.target, "id", None)))
+        self.history[key] = history
 
-        if len(self.raid_cache[key]) >= 5:
-            await self._log_security(guild, "raid_alert", f"Raid detected! ({action_type} x{len(self.raid_cache[key])} in 60s)")
-            await self._lockdown(guild)
+        if now - self.tripped.get(key, -WINDOW) < WINDOW:  # still attacking: keep undoing
+            return await self.undo(guild, [history[-1]])
 
-    async def _lockdown(self, guild):
-        count = 0
-        for channel in guild.text_channels:
+        count = sum(1 for h in history if h[1] == entry.action)
+        if entry.action != Action.member_prune and count < await self.threshold(guild.id):
+            return
+
+        member = guild.get_member(user_id)
+        if member is None:
             try:
-                await channel.set_permissions(guild.default_role, send_messages=False)
-                count += 1
-            except:
-                pass
-        
-        await self._log_security(guild, "lockdown", "Server locked down due to raid detection")
-        
-        for channel in guild.text_channels:
-            if channel.permissions_for(guild.me).send_messages:
-                embed = discord.Embed(
-                    title="🔒 RAID DETECTED",
-                    description="```\nSuspicious activity detected. Server has been locked down.\nAdmins, please review security logs.\n```",
-                    color=0xc62828,
-                    timestamp=datetime.utcnow()
-                )
-                await channel.send(embed=embed)
-                break
+                member = await guild.fetch_member(user_id)
+            except discord.HTTPException:
+                member = None
+        if member and await has_fake_permission(self.bot, member, guild, "bypass_antinuke"):
+            return
 
-    async def _unlockdown(self, guild):
-        count = 0
-        for channel in guild.text_channels:
+        self.tripped[key] = now
+        punishment = await self.setting(guild.id, "raid_punishment", "strip")
+        result = await self.punish(guild, user_id, member, punishment)
+        undone = await self.undo(guild, history) if punishment != "none" else 0
+        text = f"{count} {WATCHED[entry.action]} in {WINDOW}s. {result}. Undid {undone or 0} change(s)."
+        await self.record(guild.id, user_id, text)
+        await self.alert(guild, f"<@{user_id}>: {text}")
+
+    async def punish(self, guild, user_id, member, punishment: str) -> str:
+        if punishment == "none":
+            return "Alert only"
+        reason = "Anti-nuke: too many destructive actions"
+        try:
+            if punishment == "ban":
+                await guild.ban(discord.Object(user_id), reason=reason)
+                return "Banned"
+            if member is None:
+                return "They already left"
+            if punishment == "strip":
+                roles = [r for r in member.roles
+                         if not r.is_default() and not r.managed and r < guild.me.top_role
+                         and any(getattr(r.permissions, p, False) for p in DANGEROUS)]
+                if roles:
+                    await member.remove_roles(*roles, reason=reason)
+                if not member.bot:
+                    return f"Removed {len(roles)} staff role(s)" if roles else "No removable staff roles"
+            await member.kick(reason=reason)  # a bot's own role can't be removed
+            return "Kicked"
+        except discord.HTTPException:
+            return "⚠️ I couldn't punish them (move my role higher)"
+
+    async def undo(self, guild, history) -> int:
+        """Unban people and recreate deleted channels and roles."""
+        if await self.setting(guild.id, "raid_punishment", "strip") == "none":
+            return 0
+        await asyncio.sleep(2)  # let the delete events arrive
+        # categories first, so their channels have somewhere to go back to
+        history = sorted(history, key=lambda h: not isinstance(
+            self.deleted.get(h[2], (0, None))[1], discord.CategoryChannel))
+        done, categories = 0, {}
+        for _, action, target in history:
             try:
-                await channel.set_permissions(guild.default_role, send_messages=None)
-                count += 1
-            except:
+                if action == Action.ban:
+                    await guild.unban(discord.Object(target), reason="Anti-nuke rollback")
+                elif action in (Action.channel_delete, Action.role_delete) and target in self.deleted:
+                    _, item, member_ids = self.deleted.pop(target)
+                    if isinstance(item, discord.Role):
+                        await self.restore_role(guild, item, member_ids)
+                    else:
+                        new = await item.clone(reason="Anti-nuke rollback")
+                        if isinstance(item, discord.CategoryChannel):
+                            categories[item.id] = new
+                        elif item.category_id in categories:
+                            await new.edit(category=categories[item.category_id])
+                else:
+                    continue
+                done += 1
+            except discord.HTTPException as e:
+                print(f"Anti-nuke rollback failed: {e}")
+        return done
+
+    async def restore_role(self, guild, old, member_ids):
+        if old.managed:
+            return
+        mine = guild.me.guild_permissions.value
+        role = await guild.create_role(
+            name=old.name, colour=old.colour, hoist=old.hoist, mentionable=old.mentionable,
+            permissions=discord.Permissions(old.permissions.value & mine), reason="Anti-nuke rollback")
+        for member_id in member_ids:
+            member = guild.get_member(member_id)
+            if member:
+                try:
+                    await member.add_roles(role, reason="Anti-nuke rollback")
+                except discord.HTTPException:
+                    pass
+
+    async def alert(self, guild, text: str):
+        embed = discord.Embed(title="🛡️ Anti-nuke triggered", description=text[:4000], color=Colors.ERROR)
+        if guild.owner:
+            try:
+                await guild.owner.send(f"Server: **{guild.name}**", embed=embed)
+            except discord.HTTPException:
                 pass
-        return count
+        await self.bot.logging.log_event(guild, "SECURITY", text, color=Colors.ERROR, kind="mod")
 
-    async def _log_security(self, guild, action, details):
-        db = Database()
-        await db.execute(
-            "INSERT INTO security_logs (guild_id, action, target_id, timestamp) VALUES (?,?,?,?)",
-            (guild.id, f"{action}: {details}", 0, datetime.utcnow().isoformat())
-        )
-        await db.close()
+    # ========== COMMANDS ==========
+    async def cog_check(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        if not ctx.author.guild_permissions.administrator:
+            raise commands.MissingPermissions(["administrator"])
+        return True
 
-    # ========== ANTI-NUKE COMMANDS ==========
-    @commands.group(name="antinuke", aliases=["an"], invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
+    async def owner_only(self, ctx) -> bool:
+        """A stolen admin account must not be able to switch protection off."""
+        if ctx.author.id == ctx.guild.owner_id:
+            return True
+        await ctx.send("❌ Only the server owner can change anti-nuke settings.", ephemeral=True)
+        return False
+
+    @commands.hybrid_group(name="antinuke", aliases=["an"], fallback="status")
     async def antinuke(self, ctx):
-        """Anti-nuke protection system"""
-        embed = discord.Embed(
-            title="🍃 Anti-Nuke",
-            description="```\n,,antinuke on|off              - Enable/disable\n,,antinuke status              - Check status\n,,antinuke threshold <3-20>    - Set raid threshold\n,,antinuke punish <ban/kick>   - Set punishment\n\n,,antinuke lockdown            - Manually lock server\n,,antinuke unlock              - Unlock server\n\n,,antinuke logs                - View security logs\n,,antinuke clearlogs           - Clear security logs\n\n,,antinuke whitelist add @user - Add trusted user\n,,antinuke whitelist remove @user\n,,antinuke whitelist list\n```",
-            color=0x2d8a4e
-        )
+        """Show anti-nuke status."""
+        gid = ctx.guild.id
+        on = await self.enabled(gid)
+        embed = discord.Embed(title="🛡️ Anti-nuke", color=Colors.PRIMARY, description=(
+            f"**{'On' if on else 'Off'}**\n"
+            f"Trips at {await self.threshold(gid)} of one action in {WINDOW}s by one person\n"
+            f"Punishment: **{await self.setting(gid, 'raid_punishment', 'strip')}**\n"
+            f"Trusted: {' '.join(f'<@{i}>' for i in await self.trusted(gid)) or 'only the owner'}"))
+        missing = [n for n in ("view_audit_log", "manage_roles", "manage_channels", "ban_members", "kick_members")
+                   if not getattr(ctx.guild.me.guild_permissions, n)]
+        if missing:
+            embed.add_field(name="⚠️ I'm missing permissions", value=", ".join(missing), inline=False)
+        embed.set_footer(text="Put my role above your staff roles, or I can't stop them.")
         await ctx.send(embed=embed, ephemeral=True)
+
+    async def switch(self, ctx, on: bool):
+        if not await self.owner_only(ctx):
+            return
+        await self.bot.db.execute(
+            "INSERT INTO guild_config (guild_id, raid_mode) VALUES (?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET raid_mode = excluded.raid_mode", (ctx.guild.id, int(on)))
+        await ctx.send(f"✅ Anti-nuke is now **{'on' if on else 'off'}**.", ephemeral=True)
 
     @antinuke.command(name="on")
-    async def an_on(self, ctx):
-        db = Database()
-        await db.execute("UPDATE guild_config SET raid_mode=1 WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("🍃 Anti-nuke protection enabled.", ephemeral=True)
+    async def on(self, ctx):
+        """Turn anti-nuke on."""
+        await self.switch(ctx, True)
 
     @antinuke.command(name="off")
-    async def an_off(self, ctx):
-        db = Database()
-        await db.execute("UPDATE guild_config SET raid_mode=0 WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("Anti-nuke protection disabled.", ephemeral=True)
-
-    @antinuke.command(name="status")
-    async def an_status(self, ctx):
-        db = Database()
-        config = await db.fetch("SELECT raid_mode FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        embed = discord.Embed(title="🍃 Anti-Nuke Status", color=0x2d8a4e)
-        embed.add_field(name="Status", value=f"```\n{'ON' if config and config['raid_mode'] else 'OFF'}\n```", inline=True)
-        embed.add_field(name="Threshold", value="```\n5 actions per 60 seconds\n```", inline=True)
-        embed.add_field(name="Punishment", value="```\nLockdown\n```", inline=True)
-        await ctx.send(embed=embed, ephemeral=True)
+    async def off(self, ctx):
+        """Turn anti-nuke off."""
+        await self.switch(ctx, False)
 
     @antinuke.command(name="threshold")
-    async def an_threshold(self, ctx, count: int):
-        if count < 3 or count > 20:
-            return await ctx.send("Threshold must be between 3 and 20.", ephemeral=True)
-        
-        db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'raid_threshold', ?)",
-            (ctx.guild.id, str(count))
-        )
-        await db.close()
-        await ctx.send(f"Raid threshold set to `{count}` actions per minute.", ephemeral=True)
+    async def set_threshold(self, ctx, count: commands.Range[int, 2, 20]):
+        """How many of one action in a minute trips it."""
+        if await self.owner_only(ctx):
+            await self.save(ctx.guild.id, "raid_threshold", str(count))
+            await ctx.send(f"✅ Threshold set to {count}.", ephemeral=True)
 
     @antinuke.command(name="punish")
-    async def an_punish(self, ctx, action: str):
-        valid = ["ban", "kick", "none"]
-        if action.lower() not in valid:
-            return await ctx.send(f"Action must be: {', '.join(valid)}", ephemeral=True)
-        
-        db = Database()
-        await db.execute(
-            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'raid_punishment', ?)",
-            (ctx.guild.id, action.lower())
-        )
-        await db.close()
-        await ctx.send(f"Raid punishment set to `{action}`.", ephemeral=True)
+    async def set_punishment(self, ctx, action: str):
+        """strip, kick, ban, or none (alert only, no rollback)."""
+        if action.lower() not in PUNISHMENTS:
+            return await ctx.send("❌ Choose strip, kick, ban or none.", ephemeral=True)
+        if await self.owner_only(ctx):
+            await self.save(ctx.guild.id, "raid_punishment", action.lower())
+            await ctx.send(f"✅ Punishment set to **{action.lower()}**.", ephemeral=True)
 
-    @antinuke.command(name="lockdown")
-    async def an_lockdown(self, ctx):
-        count = 0
-        for channel in ctx.guild.text_channels:
-            try:
-                await channel.set_permissions(ctx.guild.default_role, send_messages=False)
-                count += 1
-            except:
-                pass
-        
-        await self._log_security(ctx.guild, "manual_lockdown", f"Lockdown by {ctx.author}")
-        
-        embed = discord.Embed(
-            title="🔒 LOCKDOWN",
-            description=f"```\n{count} channels locked.\nUse ,,antinuke unlock to release.\n```",
-            color=0xc62828
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @antinuke.command(name="unlock")
-    async def an_unlock(self, ctx):
-        count = 0
-        for channel in ctx.guild.text_channels:
-            try:
-                await channel.set_permissions(ctx.guild.default_role, send_messages=None)
-                count += 1
-            except:
-                pass
-        
-        await self._log_security(ctx.guild, "manual_unlock", f"Unlock by {ctx.author}")
-        await ctx.send(f"🔓 Unlocked {count} channels.", ephemeral=True)
+    @antinuke.command(name="trust")
+    async def trust(self, ctx, member: discord.Member):
+        """Add or remove a trusted member or bot."""
+        if not await self.owner_only(ctx):
+            return
+        ids = await self.trusted(ctx.guild.id)
+        ids ^= {member.id}
+        # "0" keeps an emptied list from falling back to the old whitelist
+        await self.save(ctx.guild.id, "antinuke_trusted", ",".join(map(str, ids)) or "0")
+        state = "now trusted" if member.id in ids else "no longer trusted"
+        await ctx.send(f"✅ {member.mention} is {state}.", ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @antinuke.command(name="logs")
-    async def an_logs(self, ctx):
-        db = Database()
-        rows = await db.fetchall(
-            "SELECT action, timestamp FROM security_logs WHERE guild_id=? ORDER BY timestamp DESC LIMIT 20",
-            (ctx.guild.id,)
-        )
-        await db.close()
-        
-        if not rows:
-            return await ctx.send("```\nNo security events.\n```", ephemeral=True)
-        
-        embed = discord.Embed(title="🍃 Security Logs", color=0x2d8a4e)
-        for row in rows:
-            ts = datetime.fromisoformat(row[1]) if isinstance(row[1], str) else row[1]
-            embed.add_field(
-                name=ts.strftime("%m/%d %H:%M:%S"),
-                value=f"```\n{row[0][:50]}\n```",
-                inline=False
-            )
-        await ctx.send(embed=embed, ephemeral=True)
+    async def logs(self, ctx):
+        """Show recent security events."""
+        rows = await self.bot.db.fetchall(
+            "SELECT user_id, action, timestamp FROM security_logs WHERE guild_id = ? ORDER BY id DESC LIMIT 10",
+            (ctx.guild.id,))
+        lines = [f"`{str(r['timestamp'])[:16]}` " + (f"<@{r['user_id']}> " if r["user_id"] else "")
+                 + r["action"][:150] for r in rows]
+        await ctx.send(("\n".join(lines) or "No security events.")[:2000], ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-    @antinuke.command(name="clearlogs")
-    async def an_clearlogs(self, ctx):
-        db = Database()
-        await db.execute("DELETE FROM security_logs WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("🍃 Security logs cleared.", ephemeral=True)
+    @antinuke.command(name="lockdown")
+    async def lockdown(self, ctx):
+        """Stop everyone talking, remembering how each channel was."""
+        await ctx.defer(ephemeral=True)
+        saved = json.loads(await self.setting(ctx.guild.id, "lockdown_state", "{}"))
+        everyone = ctx.guild.default_role
+        for channel in ctx.guild.text_channels:
+            current = channel.overwrites_for(everyone)
+            if str(channel.id) in saved or current.send_messages is False or current.view_channel is False:
+                continue  # already read-only or private: leave it alone
+            try:
+                before = {p: getattr(current, p) for p in LOCKED}
+                await change_overwrite(channel, everyone, f"Lockdown by {ctx.author}",
+                                       **{p: False for p in LOCKED})
+                saved[str(channel.id)] = before
+            except discord.HTTPException:
+                pass
+        await self.save(ctx.guild.id, "lockdown_state", json.dumps(saved))
+        await self.record(ctx.guild.id, ctx.author.id, "Locked the server")
+        await ctx.send(f"🔒 {len(saved)} channels locked. Use `antinuke unlock` to undo.", ephemeral=True)
 
-    # ========== WHITELIST COMMANDS ==========
-    @antinuke.group(name="whitelist", invoke_without_command=True)
-    async def an_whitelist(self, ctx):
-        embed = discord.Embed(
-            title="🍃 Whitelist",
-            description="```\n,,antinuke whitelist add @user\n,,antinuke whitelist remove @user\n,,antinuke whitelist list\n```",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @an_whitelist.command(name="add")
-    async def an_whitelist_add(self, ctx, user: discord.Member):
-        db = Database()
-        await db.execute(
-            "INSERT OR IGNORE INTO guild_settings (guild_id, setting, value) VALUES (?, 'whitelist_user', ?)",
-            (ctx.guild.id, str(user.id))
-        )
-        await db.close()
-        await ctx.send(f"🍃 Added {user.mention} to whitelist.", ephemeral=True)
-
-    @an_whitelist.command(name="remove")
-    async def an_whitelist_remove(self, ctx, user: discord.Member):
-        db = Database()
-        await db.execute(
-            "DELETE FROM guild_settings WHERE guild_id=? AND setting='whitelist_user' AND value=?",
-            (ctx.guild.id, str(user.id))
-        )
-        await db.close()
-        await ctx.send(f"Removed {user.mention} from whitelist.", ephemeral=True)
-
-    @an_whitelist.command(name="list")
-    async def an_whitelist_list(self, ctx):
-        db = Database()
-        rows = await db.fetchall(
-            "SELECT value FROM guild_settings WHERE guild_id=? AND setting='whitelist_user'",
-            (ctx.guild.id,)
-        )
-        await db.close()
-        
-        if not rows:
-            return await ctx.send("```\nNo whitelisted users.\n```", ephemeral=True)
-        
-        users = []
-        for row in rows:
-            user = ctx.guild.get_member(int(row['value']))
-            if user:
-                users.append(user.mention)
-        
-        await ctx.send(f"🍃 Whitelisted users: {', '.join(users)}", ephemeral=True)
+    @antinuke.command(name="unlock")
+    async def unlock(self, ctx):
+        """Undo a lockdown, restoring each channel as it was."""
+        await ctx.defer(ephemeral=True)
+        saved = json.loads(await self.setting(ctx.guild.id, "lockdown_state", "{}"))
+        failed, count = {}, 0
+        for channel_id, before in saved.items():
+            channel = ctx.guild.get_channel(int(channel_id))
+            if not channel:
+                continue
+            try:
+                await change_overwrite(channel, ctx.guild.default_role, f"Unlock by {ctx.author}", **before)
+                count += 1
+            except discord.HTTPException:
+                failed[channel_id] = before
+        await self.save(ctx.guild.id, "lockdown_state", json.dumps(failed))
+        await self.record(ctx.guild.id, ctx.author.id, "Unlocked the server")
+        await ctx.send(f"🔓 Unlocked {count} channels.", ephemeral=True)
 
 
 async def setup(bot):
