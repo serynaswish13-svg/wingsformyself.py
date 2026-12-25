@@ -60,6 +60,16 @@ class WingsForMyself(commands.Bot):
         self._state = load_state()
         self._restart_report: Optional[dict] = None
         self._close_task: Optional[asyncio.Task] = None
+        self.add_check(self.inherit_group_checks)
+
+    async def inherit_group_checks(self, ctx) -> bool:
+        """A group's permission checks also apply to its subcommands.
+        discord.py skips them when a group uses invoke_without_command=True."""
+        for parent in ctx.command.parents:
+            for check in parent.checks:
+                if not await discord.utils.maybe_coroutine(check, ctx):
+                    return False
+        return True
 
     # ---------- prefix ----------
     async def get_prefix(self, message: discord.Message) -> str:
@@ -246,7 +256,7 @@ class WingsForMyself(commands.Bot):
         await super().close()
         if self.db:
             try:
-                await self.db.close()
+                await self.db.shutdown()
             except Exception:
                 traceback.print_exc()
 

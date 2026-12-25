@@ -1,39 +1,31 @@
-@"
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
 env/
 venv/
-.env
 .venv
 
-# Database
+# Secrets
+.env
+cookies.txt
+config.local.py
+
+# Bot data
 *.db
+*.db-wal
+*.db-shm
+*.db.gz
 *.sqlite
 *.sqlite3
+backups/
+bot_state.json
+bot.session
 
-# Cookies (IMPORTANT - keeps your login safe!)
-cookies.txt
-*.txt
-
-# IDE
+# Editors and logs
 .vscode/
 .idea/
 *.swp
-*.swo
-
-# Logs
 *.log
 logs/
-
-# Local development
 .DS_Store
 Thumbs.db
-
-# Bot specific
-bot.session
-config.local.py
-"@ | Out-File -FilePath .gitignore -Encoding UTF8

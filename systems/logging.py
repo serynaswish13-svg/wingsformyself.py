@@ -127,10 +127,11 @@ class LoggingSystem:
         return case
 
     # ---------- general events and errors ----------
-    async def log_event(self, guild: discord.Guild, event_type: str, message: str, color: int = None):
-        embed = embed_for(color or Colors.INFO, description=block(message, 1500))
+    async def log_event(self, guild: discord.Guild, event_type: str, message: str,
+                        color: int = None, kind: str = None):
+        embed = embed_for(color or Colors.INFO, description=message[:4000])
         embed.set_author(name=event_type[:256])
-        await self._send(await self._channel(guild.id), embed)
+        await self._send(await self._channel(guild.id, kind), embed)
 
     async def log_system(self, event: str, details: dict):
         """Events about the bot itself, not any one server."""
