@@ -360,12 +360,11 @@ class HelpCog(commands.Cog):
                 ("am nsfwpunish", "Set NSFW punishment"),
                 ("am spamthreshold", "Set spam threshold (2-20)"),
                 ("am spamaction", "Set spam action"),
-                ("wl add", "Whitelist user/role/channel"),
-                ("wl remove", "Remove from whitelist"),
-                ("wl list", "List whitelisted items"),
-                ("bl add", "Blacklist user/role/channel"),
-                ("bl remove", "Remove from blacklist"),
-                ("bl list", "List blacklisted items"),
+                ("am exempt", "Toggle ignoring a member/role/channel"),
+                ("am watch", "Toggle always scanning a member/role/channel"),
+                ("am list", "Show ignored and watched"),
+                ("am word", "Add/remove/list blacklisted words"),
+                ("am test", "See which filter catches a message"),
             ]
         },
         "🎵 VOICE": {

@@ -1,769 +1,359 @@
+import re
+from datetime import timedelta
+from typing import Optional
+
 import discord
 from discord.ext import commands
-from systems.database import Database
-from datetime import datetime, timedelta
-import asyncio
-import aiohttp
-import re
 
-NSFW_KEYWORDS = [
-    'porn', 'xxx', 'nsfw', 'nude', 'naked', 'sex', 'fuck', 'dick', 'cock',
-    'pussy', 'vagina', 'penis', 'boobs', 'tits', 'ass', 'anal', 'blowjob',
-    'handjob', 'cum', 'orgasm', 'rape', 'bestiality', 'incest', 'gore', 'blood',
-    'kill', 'murder', 'violent', 'corpse', 'decap', 'mutilat', 'dismember',
-    'dead body', 'execution', 'torture', 'self harm', 'suicide', 'death',
-    '18+', 'not safe for work', 'gore warning', 'blood warning'
-]
+from config import Colors
+from utils.checks import has_fake_permission
+from utils.formatters import parse_duration
+
+ACTIONS = ("delete", "mute", "kick", "ban")
+FILTERS = {"nsfw": "NSFW words", "spam": "Spam", "caps": "Caps", "links": "Links",
+           "invites": "Invites", "blacklist": "Blacklisted words"}
+# Whole words only, so "class" or "document" never match. Add your own with ,,am word add
+NSFW_WORDS = ("porn", "porno", "pornhub", "xxx", "nsfw", "nudes", "blowjob", "handjob",
+              "creampie", "cumshot", "hentai", "bestiality")
+INVITE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\S+", re.I)
+LINK = re.compile(r"https?://([^/\s>]+)\S*", re.I)
+GIF_SITES = ("tenor.com", "giphy.com")
+INVISIBLE = re.compile(r"[\u200b-\u200f\u2060\ufeff]")
+SPAM_WINDOW = 5      # seconds, for too many messages
+REPEAT_WINDOW = 30   # seconds, for the same message in several channels
+REPEAT_CHANNELS = 3
+
+
+def number(value, default: int) -> int:
+    return int(value) if str(value or "").isdecimal() else default
+
+
+def word_found(words, text: str) -> Optional[str]:
+    """Whole-word match. A trailing * also matches longer words (bad* finds badly)."""
+    for word in words:
+        stem = word.rstrip("*")
+        if stem:
+            end = "" if word.endswith("*") else r"(?!\w)"
+            if re.search(rf"(?<!\w){re.escape(stem)}{end}", text):
+                return word
+    return None
+
+
+def detect(content: str, filenames, config: dict, settings: dict, age_restricted: bool):
+    """Return (filter, detail) for the first content filter that matches, else None."""
+    text = INVISIBLE.sub("", content).lower()
+    if config.get("automod_blacklist"):
+        words = [w.strip() for w in (settings.get("blacklist_words") or "").lower().split(",")]
+        if word := word_found(words, text):
+            return "blacklist", word
+    if config.get("automod_nsfw") and not age_restricted:
+        names = " ".join(filenames).lower().replace("_", " ")
+        if word := word_found(NSFW_WORDS, f"{text} {names}"):
+            return "nsfw", word
+    if config.get("automod_invites") and INVITE.search(text):
+        return "invites", "invite link"
+    if config.get("automod_links"):
+        for match in LINK.finditer(text):
+            host = match.group(1)
+            if not any(host == site or host.endswith("." + site) for site in GIF_SITES):
+                return "links", host
+    if config.get("automod_caps"):
+        letters = [c for c in content if c.isalpha()]
+        if len(content) >= number(settings.get("caps_threshold"), 10) and len(letters) >= 5:
+            percent = 100 * sum(c.isupper() for c in letters) / len(letters)
+            if percent >= number(settings.get("caps_percent"), 70):
+                return "caps", f"{percent:.0f}% caps"
+    return None
+
 
 class AutoMod(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.spam_cache = {}
-        self.nsfw_api_url = "https://nsfwcheckers.com/api/check"
+        self.recent = {}  # (guild_id, user_id) -> [(time, channel_id, text, message)]
 
-    # ========== CHANNEL MUTE HELPERS ==========
-    
-    async def remove_channel_mute(self, channel, user):
-        """Remove channel-specific mute from a user"""
-        try:
-            await channel.set_permissions(user, overwrite=None)
-        except:
-            pass
-        
-        db = Database()
-        await db.execute("DELETE FROM channel_mutes WHERE channel_id=? AND user_id=?", (channel.id, user.id))
-        await db.close()
+    async def cog_check(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        if not ctx.author.guild_permissions.administrator:
+            raise commands.MissingPermissions(["administrator"])
+        return True
 
-    async def is_user_channel_muted(self, channel, user):
-        """Check if a user is muted in a specific channel"""
-        db = Database()
-        row = await db.fetch(
-            "SELECT release_at FROM channel_mutes WHERE channel_id=? AND user_id=?",
-            (channel.id, user.id)
-        )
-        await db.close()
-        
-        if not row:
+    # ========== DATA ==========
+    async def config(self, guild_id: int) -> dict:
+        return await self.bot.db.fetchone("SELECT * FROM guild_config WHERE guild_id = ?", (guild_id,)) or {}
+
+    async def settings(self, guild_id: int) -> dict:
+        rows = await self.bot.db.fetchall("SELECT setting, value FROM guild_settings WHERE guild_id = ?", (guild_id,))
+        return {r["setting"]: r["value"] for r in rows}
+
+    async def save(self, guild_id: int, setting: str, value: str):
+        await self.bot.db.execute(
+            "INSERT INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, setting) DO UPDATE SET value = excluded.value", (guild_id, setting, value))
+
+    async def listed(self, table: str, guild_id: int) -> set:
+        rows = await self.bot.db.fetchall(
+            f"SELECT target_type, target_id FROM {table} WHERE guild_id = ?", (guild_id,))
+        return {(r["target_type"], r["target_id"]) for r in rows}
+
+    async def skips(self, message) -> bool:
+        """Watched targets are always scanned. Otherwise staff and exempt targets are skipped."""
+        channel = message.channel
+        ids = {("user", message.author.id), ("channel", channel.id),
+               ("channel", getattr(channel, "parent_id", None))}
+        ids |= {("role", role.id) for role in message.author.roles}
+        if ids & await self.listed("automod_whitelist", message.guild.id):
             return False
-        
-        if hasattr(row, 'keys'):
-            release_at = row['release_at']
+        return (message.author.guild_permissions.manage_messages
+                or bool(ids & await self.listed("automod_blacklist", message.guild.id)))
+
+    # ========== SCANNING ==========
+    def flood(self, message, limit: int):
+        """Return (messages, why) when someone is flooding or pasting across channels."""
+        now = message.created_at.timestamp()
+        if len(self.recent) > 2000:  # forget people who have gone quiet
+            self.recent = {k: v for k, v in self.recent.items() if now - v[-1][0] < REPEAT_WINDOW}
+        key = (message.guild.id, message.author.id)
+        history = [h for h in self.recent.get(key, []) if now - h[0] < REPEAT_WINDOW]
+        text = message.content.strip().lower()
+        history.append((now, message.channel.id, text, message))
+        self.recent[key] = history
+
+        burst = [h for h in history if now - h[0] < SPAM_WINDOW]
+        same = [h for h in history if h[2] == text] if len(text) >= 15 else []
+        if len({h[1] for h in same}) >= REPEAT_CHANNELS:
+            found, why = same, f"same message in {REPEAT_CHANNELS}+ channels"
+        elif len(burst) >= limit:
+            found, why = burst, f"{len(burst)} messages in {SPAM_WINDOW} seconds"
         else:
-            release_at = row[0] if row else None
-        
-        if release_at and datetime.fromisoformat(release_at) < datetime.utcnow():
-            await self.remove_channel_mute(channel, user)
-            return False
-        
-        return True
-
-    # ========== WHITELIST/BLACKLIST HELPERS ==========
-    
-    async def is_whitelisted(self, guild_id, target_id, target_type):
-        """Check if a user/role/channel is whitelisted"""
-        db = Database()
-        result = await db.fetch(
-            "SELECT * FROM automod_whitelist WHERE guild_id=? AND target_id=? AND target_type=?",
-            (guild_id, target_id, target_type)
-        )
-        await db.close()
-        return result is not None
-
-    async def is_blacklisted(self, guild_id, target_id, target_type):
-        """Check if a user/role/channel is blacklisted"""
-        db = Database()
-        result = await db.fetch(
-            "SELECT * FROM automod_blacklist WHERE guild_id=? AND target_id=? AND target_type=?",
-            (guild_id, target_id, target_type)
-        )
-        await db.close()
-        return result is not None
-
-    async def should_scan_message(self, message):
-        """Check if message should be scanned based on whitelist/blacklist"""
-        if await self.is_blacklisted(message.guild.id, message.author.id, 'user'):
-            return False
-        
-        if await self.is_blacklisted(message.guild.id, message.channel.id, 'channel'):
-            return False
-        
-        for role in message.author.roles:
-            if await self.is_blacklisted(message.guild.id, role.id, 'role'):
-                return False
-        
-        if await self.is_whitelisted(message.guild.id, message.author.id, 'user'):
-            return True
-        
-        if await self.is_whitelisted(message.guild.id, message.channel.id, 'channel'):
-            return True
-        
-        for role in message.author.roles:
-            if await self.is_whitelisted(message.guild.id, role.id, 'role'):
-                return True
-        
-        return True
-
-    async def scan_image_for_nsfw(self, image_url):
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    self.nsfw_api_url,
-                    json={"url": image_url},
-                    timeout=aiohttp.ClientTimeout(total=10)
-                ) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        return data.get("nsfw", False), data.get("confidence", 0)
-        except:
-            pass
-        return False, 0
-
-    async def check_message_for_nsfw(self, message):
-        content_lower = message.content.lower()
-        for keyword in NSFW_KEYWORDS:
-            if keyword in content_lower:
-                return True, f"Keyword: {keyword}"
-        
-        if message.attachments:
-            for attachment in message.attachments:
-                url_lower = attachment.url.lower()
-                for keyword in NSFW_KEYWORDS:
-                    if keyword in url_lower:
-                        return True, f"URL: {keyword}"
-                
-                if attachment.content_type and attachment.content_type.startswith('image/'):
-                    is_nsfw, confidence = await self.scan_image_for_nsfw(attachment.url)
-                    if is_nsfw and confidence > 0.6:
-                        return True, f"Image ({confidence:.0%})"
-        return False, None
+            return None
+        self.recent[key] = []
+        return [h[3] for h in found], why
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author.bot or not message.guild:
+        await self.scan(message, count_spam=True)
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before, after):
+        if before.content != after.content:  # stops "post clean, then edit" tricks
+            await self.scan(after, count_spam=False)
+
+    async def scan(self, message, count_spam: bool):
+        if message.guild is None or message.author.bot or not isinstance(message.author, discord.Member):
             return
-        
-        # Channel mute check
-        if await self.is_user_channel_muted(message.channel, message.author):
-            try:
-                await message.delete()
-                await message.channel.send(f"{message.author.mention} [ YOU ARE MUTED IN THIS CHANNEL ]", delete_after=5)
-            except:
-                pass
+        config = await self.config(message.guild.id)
+        if not any(config.get(f"automod_{name}") for name in FILTERS) or await self.skips(message):
             return
-        
-        if message.author.guild_permissions.manage_messages:
-            return
-        
-        if not await self.should_scan_message(message):
-            return
-        
-        db = Database()
-        config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (message.guild.id,))
-        if not config:
-            await db.close()
-            return
-        
-        config_dict = dict(config) if config else {}
-        
-        # Jail check
-        jail_role_id = config_dict.get('jail_role_id')
-        if jail_role_id:
-            jail_role = message.guild.get_role(jail_role_id)
-            if jail_role and jail_role in message.author.roles:
-                jail_channel_id = config_dict.get('jail_channel_id')
-                if not jail_channel_id or message.channel.id != jail_channel_id:
-                    try:
-                        await message.delete()
-                    except:
-                        pass
-                    await db.close()
-                    return
-        
-        # NSFW filter
-        if config_dict.get('automod_nsfw', 0):
-            is_violation, reason = await self.check_message_for_nsfw(message)
-            if is_violation:
-                try:
-                    await message.delete()
-                    await message.channel.send(f"{message.author.mention} [ NSFW BLOCKED ]", delete_after=5)
-                except:
-                    pass
-                await db.close()
+        settings = await self.settings(message.guild.id)
+
+        if count_spam and config.get("automod_spam"):
+            limit = max(2, number(settings.get("spam_threshold"), 5))
+            if found := self.flood(message, limit):
+                messages, why = found
+                for old in messages:
+                    await self.remove(old)
+                await self.punish(message, "spam", why, settings.get("spam_action"),
+                                  settings.get("spam_duration"), settings.get("spam_warning"))
                 return
-        
-        # Blacklist word filter
-        if config_dict.get('automod_blacklist', 0):
-            words = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='blacklist_words'", (message.guild.id,))
-            if words:
-                words_dict = dict(words) if words else {}
-                blacklist_words = words_dict.get('value', '')
-                for word in blacklist_words.lower().split(','):
-                    word = word.strip()
-                    if word and word in message.content.lower():
-                        try:
-                            await message.delete()
-                        except:
-                            pass
-                        await message.channel.send(f"{message.author.mention} [ BLACKLISTED WORD ]", delete_after=5)
-                        await db.close()
-                        return
-        
-        # Spam filter
-        if config_dict.get('automod_spam', 0):
-            await self._check_spam(message)
-        
-        # Caps filter
-        if config_dict.get('automod_caps', 0):
-            await self._check_caps(message)
-        
-        # Links filter
-        if config_dict.get('automod_links', 0):
-            await self._check_links(message)
-        
-        # Invites filter
-        if config_dict.get('automod_invites', 0):
-            await self._check_invites(message)
-        
-        await db.close()
 
-    async def _check_spam(self, message):
-        key = f"{message.guild.id}-{message.author.id}"
-        now = datetime.utcnow()
-        db = Database()
-        threshold = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_threshold'", (message.guild.id,))
-        if not threshold:
-            await db.close()
+        hit = detect(message.content, [a.filename for a in message.attachments], config, settings,
+                     getattr(message.channel, "is_nsfw", lambda: False)())
+        if not hit:
             return
-        
-        threshold_dict = dict(threshold) if threshold else {}
-        limit = int(threshold_dict.get('value', 5))
-        
-        if key not in self.spam_cache:
-            self.spam_cache[key] = []
-        
-        self.spam_cache[key] = [t for t in self.spam_cache[key] if (now - t).total_seconds() < 5]
-        self.spam_cache[key].append(now)
-        
-        if len(self.spam_cache[key]) >= limit:
-            self.spam_cache[key] = []
-            action_data = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_action'", (message.guild.id,))
-            action_dict = dict(action_data) if action_data else {}
-            action = action_dict.get('value', 'delete')
-            
-            if action == "delete":
-                try:
-                    await message.delete()
-                except:
-                    pass
-            elif action == "mute":
-                dur_data = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_duration'", (message.guild.id,))
-                from utils.formatters import parse_duration
-                dur_dict = dict(dur_data) if dur_data else {}
-                secs = parse_duration(dur_dict.get('value', '10m')) if dur_data else 600
-                if secs:
-                    await message.author.timeout(discord.utils.utcnow() + timedelta(seconds=secs), reason="Spam")
+        name, detail = hit
+        await self.remove(message)
+        nsfw = name == "nsfw"
+        await self.punish(message, name, detail, settings.get("nsfw_punish") if nsfw else None,
+                          settings.get("nsfw_mute_duration") if nsfw else None,
+                          settings.get(f"{name}_warning"))
+
+    async def remove(self, message):
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass  # already gone, or no permission
+
+    async def punish(self, message, name, detail, action, duration, warning):
+        member, guild = message.author, message.guild
+        action = action if action in ACTIONS else "delete"
+        if action != "delete" and await has_fake_permission(
+                self.bot, member, guild, f"immune_{'mute' if action == 'mute' else action}"):
+            action = "delete"
+        reason = f"Automod: {FILTERS[name]} ({detail})"[:500]
+        seconds = None
+        try:
+            if action == "mute":
+                seconds = min(int(parse_duration(duration or "10m") or 600), 28 * 86400)
+                await member.timeout(timedelta(seconds=seconds), reason=reason)
             elif action == "kick":
-                await message.author.kick(reason="Spam")
+                await member.kick(reason=reason)
             elif action == "ban":
-                await message.author.ban(reason="Spam", delete_message_days=1)
-            
-            warn_data = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='spam_warning'", (message.guild.id,))
-            warn_dict = dict(warn_data) if warn_data else {}
-            warning = warn_dict.get('value', 'Stop spamming.')
-            await message.channel.send(f"{message.author.mention} {warning}", delete_after=5)
-        
-        await db.close()
+                await member.ban(reason=reason, delete_message_seconds=86400)
+        except discord.HTTPException:
+            action = "delete"  # the bot's role is too low
+        if action != "delete":
+            await self.bot.logging.log_mod_action(
+                guild, "timeout" if action == "mute" else action, member, guild.me, reason,
+                f"{seconds // 60}m" if seconds else None)
+        try:
+            await message.channel.send(
+                f"{member.mention} {warning or f'Message removed: {FILTERS[name].lower()}.'}"[:2000],
+                delete_after=5, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
+        except discord.HTTPException:
+            pass
 
-    async def _check_caps(self, message):
-        db = Database()
-        caps_threshold = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_threshold'", (message.guild.id,))
-        if not caps_threshold:
-            await db.close()
-            return
-        
-        caps_dict = dict(caps_threshold) if caps_threshold else {}
-        threshold = int(caps_dict.get('value', 30))
-        
-        if len(message.content) >= threshold:
-            percent_data = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_percent'", (message.guild.id,))
-            percent_dict = dict(percent_data) if percent_data else {}
-            required = int(percent_dict.get('value', 70))
-            caps = sum(1 for c in message.content if c.isupper())
-            if len(message.content) > 0 and (caps / len(message.content)) * 100 >= required:
-                try:
-                    await message.delete()
-                except:
-                    pass
-                warn_data = await db.fetch("SELECT value FROM guild_settings WHERE guild_id=? AND setting='caps_warning'", (message.guild.id,))
-                warn_dict = dict(warn_data) if warn_data else {}
-                warning = warn_dict.get('value', 'Too many caps.')
-                await message.channel.send(f"{message.author.mention} {warning}", delete_after=5)
-        
-        await db.close()
-
-    async def _check_links(self, message):
-        if "http" in message.content or "discord.gg" in message.content:
-            try:
-                await message.delete()
-            except:
-                pass
-            await message.channel.send(f"{message.author.mention} [ LINKS NOT ALLOWED ]", delete_after=5)
-
-    async def _check_invites(self, message):
-        if "discord.gg/" in message.content:
-            try:
-                await message.delete()
-            except:
-                pass
-            await message.channel.send(f"{message.author.mention} [ INVITES NOT ALLOWED ]", delete_after=5)
-
-    # ========== AUTOMOD COMMANDS ==========
-    
-    @commands.group(name="automod", aliases=["am"], invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
+    # ========== COMMANDS ==========
+    @commands.hybrid_group(name="automod", aliases=["am"], fallback="status")
     async def automod(self, ctx):
-        """Automod control commands"""
-        embed = discord.Embed(
-            title="[ AUTOMOD COMMANDS ]",
-            description="```\n,,am status           - Show current automod status\n,,am nsfw on/off      - Toggle NSFW filter\n,,am spam on/off      - Toggle spam filter\n,,am caps on/off      - Toggle caps filter\n,,am links on/off     - Toggle links filter\n,,am invites on/off   - Toggle invites filter\n,,am blacklist on/off - Toggle word blacklist\n\n,,am nsfwpunish <action> - Set NSFW punishment\n,,am spamthreshold <num> - Set spam threshold\n,,am spamaction <action> - Set spam action\n```",
-            color=0x2d8a4e
-        )
+        """Show what automod is doing."""
+        config, settings = await self.config(ctx.guild.id), await self.settings(ctx.guild.id)
+        lines = [f"{'🟢' if config.get(f'automod_{k}') else '⚫'} {label} (`{k}`)" for k, label in FILTERS.items()]
+        embed = discord.Embed(title="Automod", description="\n".join(lines), color=Colors.PRIMARY)
+        embed.add_field(name="Spam", inline=False, value=(
+            f"{number(settings.get('spam_threshold'), 5)} messages in {SPAM_WINDOW}s → "
+            f"{settings.get('spam_action') or 'delete'}"))
+        embed.add_field(name="NSFW words", value=f"→ {settings.get('nsfw_punish') or 'delete'}", inline=False)
+        embed.set_footer(text=f"{ctx.clean_prefix}am nsfw on • am word add • am exempt • am test")
         await ctx.send(embed=embed, ephemeral=True)
 
-    @automod.command(name="status")
-    @commands.has_permissions(administrator=True)
-    async def automod_status(self, ctx):
-        """Show current automod status"""
-        db = Database()
-        config = await db.fetch("SELECT * FROM guild_config WHERE guild_id=?", (ctx.guild.id,))
-        
-        if not config:
-            await db.close()
-            return await ctx.send("[ ! ] No configuration found. Run `,,modsetup` first.", ephemeral=True)
-        
-        config_dict = dict(config)
-        
-        status = [
-            f"NSFW Filter: {'[ ON ]' if config_dict.get('automod_nsfw', 0) else '[ OFF ]'}",
-            f"Spam Filter: {'[ ON ]' if config_dict.get('automod_spam', 0) else '[ OFF ]'}",
-            f"Caps Filter: {'[ ON ]' if config_dict.get('automod_caps', 0) else '[ OFF ]'}",
-            f"Links Filter: {'[ ON ]' if config_dict.get('automod_links', 0) else '[ OFF ]'}",
-            f"Invites Filter: {'[ ON ]' if config_dict.get('automod_invites', 0) else '[ OFF ]'}",
-            f"Word Blacklist: {'[ ON ]' if config_dict.get('automod_blacklist', 0) else '[ OFF ]'}"
-        ]
-        
-        embed = discord.Embed(
-            title="[ AUTOMOD STATUS ]",
-            description="```\n" + "\n".join(status) + "\n```",
-            color=0x2d8a4e,
-            timestamp=datetime.utcnow()
-        )
-        
-        await db.close()
-        await ctx.send(embed=embed, ephemeral=True)
+    async def toggle(self, ctx, name: str, state: str):
+        if state.lower() not in ("on", "off"):
+            return await ctx.send(f"❌ Use `on` or `off`.", ephemeral=True)
+        column = f"automod_{name}"  # name is always one of FILTERS
+        await ctx.bot.db.execute(
+            f"INSERT INTO guild_config (guild_id, {column}) VALUES (?, ?) "
+            f"ON CONFLICT(guild_id) DO UPDATE SET {column} = excluded.{column}",
+            (ctx.guild.id, int(state.lower() == "on")))
+        await ctx.send(f"✅ {FILTERS[name]} filter is now **{state.lower()}**.", ephemeral=True)
 
     @automod.command(name="nsfw")
-    @commands.has_permissions(administrator=True)
-    async def automod_nsfw(self, ctx, state: str = None):
-        """Toggle NSFW filter - ,,am nsfw on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am nsfw on` or `,,am nsfw off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_nsfw=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ NSFW FILTER ] Turned {state.upper()}", ephemeral=True)
+    async def nsfw(self, ctx, state: str):
+        """Turn the NSFW word filter on or off."""
+        await self.toggle(ctx, "nsfw", state)
 
     @automod.command(name="spam")
-    @commands.has_permissions(administrator=True)
-    async def automod_spam(self, ctx, state: str = None):
-        """Toggle spam filter - ,,am spam on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am spam on` or `,,am spam off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_spam=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ SPAM FILTER ] Turned {state.upper()}", ephemeral=True)
+    async def spam(self, ctx, state: str):
+        """Turn the spam filter on or off."""
+        await self.toggle(ctx, "spam", state)
 
     @automod.command(name="caps")
-    @commands.has_permissions(administrator=True)
-    async def automod_caps(self, ctx, state: str = None):
-        """Toggle caps filter - ,,am caps on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am caps on` or `,,am caps off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_caps=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ CAPS FILTER ] Turned {state.upper()}", ephemeral=True)
+    async def caps(self, ctx, state: str):
+        """Turn the caps filter on or off."""
+        await self.toggle(ctx, "caps", state)
 
     @automod.command(name="links")
-    @commands.has_permissions(administrator=True)
-    async def automod_links(self, ctx, state: str = None):
-        """Toggle links filter - ,,am links on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am links on` or `,,am links off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_links=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ LINKS FILTER ] Turned {state.upper()}", ephemeral=True)
+    async def links(self, ctx, state: str):
+        """Turn the link filter on or off (GIFs stay allowed)."""
+        await self.toggle(ctx, "links", state)
 
     @automod.command(name="invites")
-    @commands.has_permissions(administrator=True)
-    async def automod_invites(self, ctx, state: str = None):
-        """Toggle invites filter - ,,am invites on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am invites on` or `,,am invites off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_invites=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ INVITES FILTER ] Turned {state.upper()}", ephemeral=True)
+    async def invites(self, ctx, state: str):
+        """Turn the invite filter on or off."""
+        await self.toggle(ctx, "invites", state)
 
     @automod.command(name="blacklist")
-    @commands.has_permissions(administrator=True)
-    async def automod_blacklist(self, ctx, state: str = None):
-        """Toggle word blacklist - ,,am blacklist on/off"""
-        if state not in ['on', 'off']:
-            return await ctx.send("[ ! ] Usage: `,,am blacklist on` or `,,am blacklist off`", ephemeral=True)
-        
-        db = Database()
-        value = 1 if state == 'on' else 0
-        await db.execute("UPDATE guild_config SET automod_blacklist=? WHERE guild_id=?", (value, ctx.guild.id))
-        await db.close()
-        
-        await ctx.send(f"[ WORD BLACKLIST ] Turned {state.upper()}", ephemeral=True)
+    async def blacklist(self, ctx, state: str):
+        """Turn the blacklisted word filter on or off."""
+        await self.toggle(ctx, "blacklist", state)
+
+    @automod.command(name="word")
+    async def word(self, ctx, action: str = "list", *, word: str = ""):
+        """Manage blacklisted words: add, remove or list. End with * to match longer words."""
+        current = [w for w in ((await self.settings(ctx.guild.id)).get("blacklist_words") or "").split(",") if w]
+        word = word.strip().lower()[:100]
+        action = action.lower()
+        if action == "list":
+            return await ctx.send(("||" + ", ".join(current) + "||")[:2000] if current else "No blacklisted words.",
+                                  ephemeral=True)
+        if action not in ("add", "remove") or not word.rstrip("*") or "," in word:
+            return await ctx.send("❌ Use `am word add <word>`, `am word remove <word>` or `am word list`.",
+                                  ephemeral=True)
+        updated = [w for w in current if w != word] + ([word] if action == "add" else [])
+        await self.save(ctx.guild.id, "blacklist_words", ",".join(updated))
+        if ctx.interaction is None:
+            await self.remove(ctx.message)  # don't leave the word on screen
+        if action == "add":
+            await ctx.send("✅ Word added. Turn the filter on with `am blacklist on`.", ephemeral=True)
+        else:
+            await ctx.send("✅ Word removed.", ephemeral=True)
 
     @automod.command(name="nsfwpunish")
-    @commands.has_permissions(administrator=True)
-    async def automod_nsfw_punish(self, ctx, action: str = None):
-        """Set NSFW punishment - delete, mute, kick, ban"""
-        if action not in ['delete', 'mute', 'kick', 'ban']:
-            return await ctx.send("[ ! ] Options: delete, mute, kick, ban", ephemeral=True)
-        
-        db = Database()
-        await db.execute("""
-            INSERT OR REPLACE INTO guild_settings (guild_id, setting, value)
-            VALUES (?, 'nsfw_punish', ?)
-        """, (ctx.guild.id, action))
-        await db.close()
-        
-        await ctx.send(f"[ NSFW PUNISHMENT ] Set to: {action.upper()}", ephemeral=True)
-
-    @automod.command(name="spamthreshold")
-    @commands.has_permissions(administrator=True)
-    async def automod_spam_threshold(self, ctx, amount: int = None):
-        """Set spam threshold (messages per 5 seconds)"""
-        if amount is None or amount < 2 or amount > 20:
-            return await ctx.send("[ ! ] Usage: `,,am spamthreshold 5` (2-20 messages)", ephemeral=True)
-        
-        db = Database()
-        await db.execute("""
-            INSERT OR REPLACE INTO guild_settings (guild_id, setting, value)
-            VALUES (?, 'spam_threshold', ?)
-        """, (ctx.guild.id, str(amount)))
-        await db.close()
-        
-        await ctx.send(f"[ SPAM THRESHOLD ] Set to {amount} messages per 5 seconds", ephemeral=True)
+    async def nsfwpunish(self, ctx, action: str, duration: str = "1h"):
+        """What happens for NSFW words: delete, mute, kick or ban."""
+        await self.set_action(ctx, "nsfw_punish", "nsfw_mute_duration", action.lower(), duration)
 
     @automod.command(name="spamaction")
-    @commands.has_permissions(administrator=True)
-    async def automod_spam_action(self, ctx, action: str = None):
-        """Set spam action - delete, mute, kick, ban"""
-        if action not in ['delete', 'mute', 'kick', 'ban']:
-            return await ctx.send("[ ! ] Options: delete, mute, kick, ban", ephemeral=True)
-        
-        db = Database()
-        await db.execute("""
-            INSERT OR REPLACE INTO guild_settings (guild_id, setting, value)
-            VALUES (?, 'spam_action', ?)
-        """, (ctx.guild.id, action))
-        await db.close()
-        
-        await ctx.send(f"[ SPAM ACTION ] Set to: {action.upper()}", ephemeral=True)
+    async def spamaction(self, ctx, action: str, duration: str = "10m"):
+        """What happens for spam: delete, mute, kick or ban."""
+        await self.set_action(ctx, "spam_action", "spam_duration", action.lower(), duration)
 
-    # ========== WHITELIST COMMANDS ==========
-    
-    @commands.group(name="wlist", aliases=["wll"], invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
-    async def whitelist(self, ctx):
-        """Whitelist management"""
-        embed = discord.Embed(
-            title="[ WHITELIST COMMANDS ]",
-            description="```\n,,wl add user @user     - Whitelist a user\n,,wl add role @role     - Whitelist a role\n,,wl add channel #channel - Whitelist a channel\n,,wl remove user @user  - Remove from whitelist\n,,wl remove role @role  - Remove from whitelist\n,,wl remove channel #channel - Remove from whitelist\n,,wl list               - List all whitelisted items\n```",
-            color=0x2d8a4e
-        )
+    async def set_action(self, ctx, key, duration_key, action, duration):
+        if action not in ACTIONS:
+            return await ctx.send("❌ Choose delete, mute, kick or ban.", ephemeral=True)
+        if action == "mute" and not parse_duration(duration):
+            return await ctx.send("❌ Use a duration like 10m, 2h or 1d.", ephemeral=True)
+        await self.save(ctx.guild.id, key, action)
+        await self.save(ctx.guild.id, duration_key, duration)
+        extra = f" for {duration}" if action == "mute" else ""
+        await ctx.send(f"✅ Set to **{action}**{extra}.", ephemeral=True)
+
+    @automod.command(name="spamthreshold")
+    async def spamthreshold(self, ctx, amount: commands.Range[int, 2, 20]):
+        """How many messages in 5 seconds counts as spam."""
+        await self.save(ctx.guild.id, "spam_threshold", str(amount))
+        await ctx.send(f"✅ Spam is now {amount} messages in {SPAM_WINDOW} seconds.", ephemeral=True)
+
+    async def flip(self, ctx, table, other, targets):
+        """Add each target to the list, or take it off if it is already there."""
+        lines = []
+        for kind, target in zip(("user", "role", "channel"), targets):
+            if target is None:
+                continue
+            key = (ctx.guild.id, target.id, kind)
+            where = "WHERE guild_id = ? AND target_id = ? AND target_type = ?"
+            removed = await self.bot.db.execute(f"DELETE FROM {table} {where}", key)
+            if removed.rowcount:
+                lines.append(f"➖ {target.mention} removed")
+                continue
+            await self.bot.db.execute(f"DELETE FROM {other} {where}", key)
+            await self.bot.db.execute(
+                f"INSERT INTO {table} (guild_id, target_id, target_type, added_by) VALUES (?, ?, ?, ?)",
+                (*key, ctx.author.id))
+            lines.append(f"➕ {target.mention} added")
+        await ctx.send("\n".join(lines) or "❌ Mention a member, role or channel.", ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
+
+    @automod.command(name="exempt")
+    async def exempt(self, ctx, member: Optional[discord.Member] = None, role: Optional[discord.Role] = None,
+                     channel: Optional[discord.TextChannel] = None):
+        """Toggle whether automod ignores a member, role or channel."""
+        await self.flip(ctx, "automod_blacklist", "automod_whitelist", (member, role, channel))
+
+    @automod.command(name="watch")
+    async def watch(self, ctx, member: Optional[discord.Member] = None, role: Optional[discord.Role] = None,
+                    channel: Optional[discord.TextChannel] = None):
+        """Toggle always scanning a member, role or channel, even for staff."""
+        await self.flip(ctx, "automod_whitelist", "automod_blacklist", (member, role, channel))
+
+    @automod.command(name="list")
+    async def list_targets(self, ctx):
+        """Show exempt and watched members, roles and channels."""
+        mentions = {"user": "<@{}>", "role": "<@&{}>", "channel": "<#{}>"}
+        embed = discord.Embed(title="Automod lists", color=Colors.PRIMARY)
+        for title, table in (("Ignored", "automod_blacklist"), ("Always scanned", "automod_whitelist")):
+            items = [mentions[k].format(i) for k, i in await self.listed(table, ctx.guild.id) if k in mentions]
+            embed.add_field(name=title, value=" ".join(items[:40]) or "Nothing", inline=False)
         await ctx.send(embed=embed, ephemeral=True)
 
-    @whitelist.group(name="add", invoke_without_command=True)
-    async def whitelist_add(self, ctx):
-        embed = discord.Embed(
-            description="Usage: `,,wlist add user/@role/#channel <target>`",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @whitelist_add.command(name="user")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_add_user(self, ctx, user: discord.Member):
-        """Whitelist a user"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_whitelist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, user.id, 'user', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Added {user.mention}", ephemeral=True)
-
-    @whitelist_add.command(name="role")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_add_role(self, ctx, role: discord.Role):
-        """Whitelist a role"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_whitelist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, role.id, 'role', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Added {role.mention}", ephemeral=True)
-
-    @whitelist_add.command(name="channel")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_add_channel(self, ctx, channel: discord.TextChannel):
-        """Whitelist a channel"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_whitelist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, channel.id, 'channel', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Added {channel.mention}", ephemeral=True)
-
-    @whitelist.group(name="remove", invoke_without_command=True)
-    async def whitelist_remove(self, ctx):
-        embed = discord.Embed(
-            description="Usage: `,,wl remove user/@role/#channel <target>`",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @whitelist_remove.command(name="user")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_remove_user(self, ctx, user: discord.Member):
-        """Remove user from whitelist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_whitelist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, user.id, 'user'))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Removed {user.mention}", ephemeral=True)
-
-    @whitelist_remove.command(name="role")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_remove_role(self, ctx, role: discord.Role):
-        """Remove role from whitelist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_whitelist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, role.id, 'role'))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Removed {role.mention}", ephemeral=True)
-
-    @whitelist_remove.command(name="channel")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_remove_channel(self, ctx, channel: discord.TextChannel):
-        """Remove channel from whitelist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_whitelist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, channel.id, 'channel'))
-        await db.close()
-        await ctx.send(f"[ WHITELIST ] Removed {channel.mention}", ephemeral=True)
-
-    @whitelist.command(name="list")
-    @commands.has_permissions(administrator=True)
-    async def whitelist_list(self, ctx):
-        """List all whitelisted items"""
-        db = Database()
-        rows = await db.fetchall("SELECT target_id, target_type FROM automod_whitelist WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not rows:
-            return await ctx.send("[ WHITELIST ] No whitelisted items.", ephemeral=True)
-        
-        users, roles, channels = [], [], []
-        for row in rows:
-            row_dict = dict(row) if row else {}
-            target_id = int(row_dict.get('target_id', 0))
-            target_type = row_dict.get('target_type')
-            
-            if target_type == 'user':
-                user = ctx.guild.get_member(target_id)
-                if user:
-                    users.append(f"• {user.mention}")
-            elif target_type == 'role':
-                role = ctx.guild.get_role(target_id)
-                if role:
-                    roles.append(f"• {role.mention}")
-            elif target_type == 'channel':
-                channel = ctx.guild.get_channel(target_id)
-                if channel:
-                    channels.append(f"• {channel.mention}")
-        
-        embed = discord.Embed(title="[ WHITELIST ]", color=0x2d8a4e, timestamp=datetime.utcnow())
-        if users:
-            embed.add_field(name="Users", value="\n".join(users[:20]), inline=False)
-        if roles:
-            embed.add_field(name="Roles", value="\n".join(roles[:20]), inline=False)
-        if channels:
-            embed.add_field(name="Channels", value="\n".join(channels[:20]), inline=False)
-        
-        await ctx.send(embed=embed, ephemeral=True)
-
-    # ========== BLACKLIST COMMANDS ==========
-    
-    @commands.group(name="bl", invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
-    async def blacklist(self, ctx):
-        """Blacklist management"""
-        embed = discord.Embed(
-            title="[ BLACKLIST COMMANDS ]",
-            description="```\n,,bl add user @user     - Blacklist a user\n,,bl add role @role     - Blacklist a role\n,,bl add channel #channel - Blacklist a channel\n,,bl remove user @user  - Remove from blacklist\n,,bl remove role @role  - Remove from blacklist\n,,bl remove channel #channel - Remove from blacklist\n,,bl list               - List all blacklisted items\n```",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @blacklist.group(name="add", invoke_without_command=True)
-    async def blacklist_add(self, ctx):
-        embed = discord.Embed(
-            description="Usage: `,,bl add user/@role/#channel <target>`",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @blacklist_add.command(name="user")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_add_user(self, ctx, user: discord.Member):
-        """Blacklist a user"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_blacklist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, user.id, 'user', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Added {user.mention}", ephemeral=True)
-
-    @blacklist_add.command(name="role")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_add_role(self, ctx, role: discord.Role):
-        """Blacklist a role"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_blacklist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, role.id, 'role', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Added {role.mention}", ephemeral=True)
-
-    @blacklist_add.command(name="channel")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_add_channel(self, ctx, channel: discord.TextChannel):
-        """Blacklist a channel"""
-        db = Database()
-        await db.execute("""
-            INSERT OR IGNORE INTO automod_blacklist (guild_id, target_id, target_type, added_by, added_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (ctx.guild.id, channel.id, 'channel', ctx.author.id, datetime.utcnow().isoformat()))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Added {channel.mention}", ephemeral=True)
-
-    @blacklist.group(name="remove", invoke_without_command=True)
-    async def blacklist_remove(self, ctx):
-        embed = discord.Embed(
-            description="Usage: `,,bl remove user/@role/#channel <target>`",
-            color=0x2d8a4e
-        )
-        await ctx.send(embed=embed, ephemeral=True)
-
-    @blacklist_remove.command(name="user")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_remove_user(self, ctx, user: discord.Member):
-        """Remove user from blacklist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_blacklist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, user.id, 'user'))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Removed {user.mention}", ephemeral=True)
-
-    @blacklist_remove.command(name="role")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_remove_role(self, ctx, role: discord.Role):
-        """Remove role from blacklist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_blacklist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, role.id, 'role'))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Removed {role.mention}", ephemeral=True)
-
-    @blacklist_remove.command(name="channel")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_remove_channel(self, ctx, channel: discord.TextChannel):
-        """Remove channel from blacklist"""
-        db = Database()
-        await db.execute("DELETE FROM automod_blacklist WHERE guild_id=? AND target_id=? AND target_type=?", 
-                        (ctx.guild.id, channel.id, 'channel'))
-        await db.close()
-        await ctx.send(f"[ BLACKLIST ] Removed {channel.mention}", ephemeral=True)
-
-    @blacklist.command(name="list")
-    @commands.has_permissions(administrator=True)
-    async def blacklist_list(self, ctx):
-        """List all blacklisted items"""
-        db = Database()
-        rows = await db.fetchall("SELECT target_id, target_type FROM automod_blacklist WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not rows:
-            return await ctx.send("[ BLACKLIST ] No blacklisted items.", ephemeral=True)
-        
-        users, roles, channels = [], [], []
-        for row in rows:
-            row_dict = dict(row) if row else {}
-            target_id = int(row_dict.get('target_id', 0))
-            target_type = row_dict.get('target_type')
-            
-            if target_type == 'user':
-                user = ctx.guild.get_member(target_id)
-                if user:
-                    users.append(f"• {user.mention}")
-            elif target_type == 'role':
-                role = ctx.guild.get_role(target_id)
-                if role:
-                    roles.append(f"• {role.mention}")
-            elif target_type == 'channel':
-                channel = ctx.guild.get_channel(target_id)
-                if channel:
-                    channels.append(f"• {channel.mention}")
-        
-        embed = discord.Embed(title="[ BLACKLIST ]", color=0x2d8a4e, timestamp=datetime.utcnow())
-        if users:
-            embed.add_field(name="Users", value="\n".join(users[:20]), inline=False)
-        if roles:
-            embed.add_field(name="Roles", value="\n".join(roles[:20]), inline=False)
-        if channels:
-            embed.add_field(name="Channels", value="\n".join(channels[:20]), inline=False)
-        
-        embed.set_footer(text="Blacklisted items are ignored by automod")
-        await ctx.send(embed=embed, ephemeral=True)
+    @automod.command(name="test")
+    async def test(self, ctx, *, text: str):
+        """Check which filter would catch some text, without punishing anyone."""
+        hit = detect(text, [], await self.config(ctx.guild.id), await self.settings(ctx.guild.id), False)
+        result = f"🚫 Caught by **{FILTERS[hit[0]]}** (||{hit[1]}||)." if hit else "✅ No filter would catch that."
+        if ctx.interaction is None:
+            await self.remove(ctx.message)
+        await ctx.send(result, ephemeral=True)
 
 
 async def setup(bot):

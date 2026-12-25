@@ -60,7 +60,6 @@ SETTINGS = [
     ("invites_warning", "Automod", "Invite warning", "text", "guild_settings", "invites_warning", ""),
     ("blacklist", "Automod", "Word blacklist", "toggle", "guild_config", "automod_blacklist", 0),
     ("blacklist_warning", "Automod", "Blacklist warning", "text", "guild_settings", "blacklist_warning", ""),
-    ("automod_channels", "Automod", "Monitored channel IDs", "text", "guild_settings", "automod_channels", ""),
     ("vanity_enabled", "Vanity", "Enabled", "toggle", "guild_settings", "vanity_enabled", "0"),
     ("vanity_code", "Vanity", "Vanity code", "text", "guild_settings", "vanity_code", ""),
     ("vanity_role", "Vanity", "Reward role", "role", "guild_settings", "vanity_role", "0"),
@@ -131,7 +130,7 @@ MANAGE = """{% extends "base" %}{% block body %}
 <input type="hidden" name="remove" value="{{ w }}">{{ w }} <button class="small">×</button></form>{% endfor %}
 <form method="post" action="/manage/{{ d.id }}/words" class="row">{{ token() }}<input name="add" placeholder="word"><button>Add</button></form></details>
 
-{% for kind, note in [("whitelist", "Whitelisted items are ALWAYS scanned by automod."), ("blacklist", "Blacklisted items are NEVER scanned by automod.")] %}
+{% for kind, note in [("whitelist", "Always scanned, even staff."), ("blacklist", "Ignored by automod.")] %}
 <details><summary>Automod {{ kind }}</summary><p class="muted">{{ note }}</p>
 {% for item in d[kind] %}<form method="post" action="/manage/{{ d.id }}/{{ kind }}" class="pill">{{ token() }}
 <input type="hidden" name="type" value="{{ item.type }}"><input type="hidden" name="remove" value="{{ item.id }}">
