@@ -92,6 +92,17 @@ class WingsForMyself(commands.Bot):
         self._prefix_cache[guild_id] = prefix
         return prefix
 
+    # ---------- aliases ----------
+    async def get_context(self, origin, *, cls=commands.Context):
+        ctx = await super().get_context(origin, cls=cls)
+        if ctx.command is None and ctx.prefix and ctx.invoked_with and ctx.guild and self.db:
+            row = await self.db.fetchone(
+                "SELECT command_name FROM command_aliases WHERE guild_id = ? AND alias = ?",
+                (ctx.guild.id, ctx.invoked_with.lower()))
+            if row:
+                ctx.command = self.get_command(row["command_name"])
+        return ctx
+
     # ---------- startup ----------
     async def setup_hook(self):
         from systems.database import Database
