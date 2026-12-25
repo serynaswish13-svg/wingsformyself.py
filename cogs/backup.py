@@ -53,10 +53,10 @@ class Backup(commands.Cog):
         await ctx.send("✅ Backup sent to your DMs.")
 
     @commands.command()
-    async def restore(self, ctx, confirm: str = ""):
-        """Attach a backup and type: restore confirm"""
+    async def restorebackup(self, ctx, confirm: str = ""):
+        """Attach a backup and type: restorebackup confirm"""
         if confirm != "confirm" or not ctx.message.attachments:
-            return await ctx.send("Attach a backup file and type `restore confirm`. This replaces ALL current data.")
+            return await ctx.send("Attach a backup file and type `restorebackup confirm`. This replaces ALL current data.")
         data = await ctx.message.attachments[0].read()
         try:
             with tempfile.TemporaryDirectory() as folder:
