@@ -1,523 +1,298 @@
+import asyncio
+import io
+import json
+from datetime import datetime, timezone
+from typing import List, Union
+
 import discord
 from discord.ext import commands
+
+from config import Colors
 from systems.database import Database
 from systems.permissions import (
-    AVAILABLE_FAKE_PERMISSIONS, 
-    PERMISSION_DESCRIPTIONS, 
-    PERMISSION_CATEGORIES,
-    PermissionSystem
+    ACTIVE_PERMISSIONS, AVAILABLE_FAKE_PERMISSIONS, PERMISSION_CATEGORIES,
+    PERMISSION_DESCRIPTIONS, PermissionSystem,
 )
-from utils.checks import has_fake_permission, fake_permission, is_owner
-from datetime import datetime
-from typing import Optional, Tuple, Union
-import asyncio
 
-# Try to import Colors, fallback if not available
-try:
-    from config import Colors
-except ImportError:
-    class Colors:
-        PRIMARY = 0x2d8a4e
-        SUCCESS = 0x57f287
-        ERROR = 0xed4245
-        WARNING = 0xfee75c
+# These switch off protections, so an admin must not be able to hand them to themselves
+OWNER_ONLY = ("bypass_antinuke", "override_hierarchy")
+MAX_IMPORT_BYTES = 200_000
+
+Target = Union[discord.Role, discord.Member]
+
+
+def kind_of(target) -> str:
+    return "role" if isinstance(target, discord.Role) else "user"
+
+
+def grant_problem(ctx, target, permission: str):
+    """Why this grant isn't allowed, or None."""
+    if permission in OWNER_ONLY and ctx.author.id != ctx.guild.owner_id:
+        return f"only the server owner can grant `{permission}`"
+    if isinstance(target, discord.Role) and target.is_default() and not permission.startswith(("immune_", "vc_")):
+        return f"`{permission}` can't be given to everyone"
+    return None
 
 
 class FakePermissions(commands.Cog):
-    """Fake permission system for advanced role management"""
-    
+    """Give people bot powers without giving them real Discord permissions."""
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._resolve_cache = {}  # Cache for resolve lookups
 
-    async def cog_load(self):
-        """Called when cog is loaded"""
-        print("✅ FakePermissions cog loaded")
+    async def cog_check(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        return True
 
-    async def cog_unload(self):
-        """Called when cog is unloaded"""
-        self._resolve_cache.clear()
+    async def send(self, ctx, title: str, text: str, color: int = Colors.PRIMARY):
+        await ctx.send(embed=discord.Embed(title=title, description=text[:4000] or None, color=color))
+
+    async def grants(self, guild_id: int) -> List[dict]:
+        return await Database().fetchall(
+            "SELECT target_id, target_type, permission_name, granted_by FROM fake_permissions "
+            "WHERE guild_id = ?", (guild_id,))
+
+    async def forget(self, guild: discord.Guild, target_id: int, target_type: str) -> int:
+        return await PermissionSystem.clear_permissions(self.bot, guild, target_id, target_type)
+
+    async def confirm(self, ctx, question: str) -> bool:
+        await ctx.send(f"⚠️ {question} Reply `yes` within 15 seconds.")
+
+        def check(m):
+            return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "yes"
+
+        try:
+            await self.bot.wait_for("message", timeout=15, check=check)
+            return True
+        except asyncio.TimeoutError:
+            await ctx.send("❌ Cancelled.")
+            return False
+
+    def valid(self, names) -> tuple:
+        names = list(dict.fromkeys(n.lower().strip(",") for n in names))
+        return ([n for n in names if n in AVAILABLE_FAKE_PERMISSIONS],
+                [n for n in names if n not in AVAILABLE_FAKE_PERMISSIONS])
 
     @commands.group(name="permission", aliases=["fp", "fakeperm", "fperm"], invoke_without_command=True)
     @commands.has_permissions(administrator=True)
-    async def permission(self, ctx: commands.Context):
-        """Fake permission system - ,,permission help for commands"""
-        embed = discord.Embed(
-            title="🔐 PERMISSION SYSTEM",
-            description="```\n,,permission add @user/@role <perm>  - Add permission\n,,permission remove @user/@role <perm> - Remove permission\n,,permission list @user/@role       - List permissions\n,,permission check @user <perm>    - Check permission\n,,permission all                    - List all available\n,,permission clear @user/@role      - Clear all permissions\n,,permission info <perm>            - Show permission info\n,,permission users <perm>           - List users with permission\n,,permission roles <perm>           - List roles with permission\n```",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(
-            name="📝 Example",
-            value="```\n,,permission add @Moderator vc_lock\n,,permission add @User bypass_jail\n,,permission check @User bypass_jail\n```",
-            inline=False
-        )
-        embed.set_footer(text="Fake permissions work alongside Discord permissions")
-        await ctx.send(embed=embed, ephemeral=True)
+    async def permission(self, ctx):
+        """Fake permission system"""
+        p = ctx.clean_prefix
+        lines = (
+            ("add @user/@role <perms...>", "grant one or more"), ("remove @user/@role <perms...>", "take away"),
+            ("list [@user/@role]", "one target, or the whole server"), ("check @user <perm>", "test and see why"),
+            ("copy @from @to", "copy grants"), ("clear @user/@role", "remove all from a target"),
+            ("all [category]", "available permissions"), ("info <perm>", "who has it"),
+            ("users <perm> / roles <perm>", "list holders"), ("stats", "numbers"),
+            ("cleanup", "drop departed members and deleted roles"), ("export / import", "backup file"))
+        await self.send(ctx, "🔐 Permission System",
+                        "\n".join(f"`{p}fp {usage}` - {text}" for usage, text in lines)
+                        + f"\n\nExample: `{p}fp add @Moderator ban kick warn`")
 
     @permission.command(name="add")
-    async def perm_add(self, ctx: commands.Context, target: str, permission: str):
-        """Add a permission - ,,permission add @user/@role <perm>"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            # Suggest similar permissions
-            suggestions = [p for p in AVAILABLE_FAKE_PERMISSIONS if permission in p][:3]
-            suggestion_text = f"\n\n💡 Did you mean: {', '.join(f'`{s}`' for s in suggestions)}" if suggestions else ""
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.\nUse `,,permission all` to see all.{suggestion_text}", ephemeral=True)
-        
-        # Resolve target
-        obj, typ = await self._resolve_target(ctx, target)
-        if not obj:
-            return await ctx.send("❌ Target not found. Please mention a valid user or role.", ephemeral=True)
-        
-        # Check if permission already exists
-        existing = await PermissionSystem.get_permissions(self.bot, ctx.guild, obj.id, typ)
-        if permission in existing:
-            return await ctx.send(f"⚠️ {obj.mention} already has `{permission}`.", ephemeral=True)
-        
-        # Add permission
-        success = await PermissionSystem.add_permission(
-            self.bot, ctx.guild, obj.id, typ, permission, ctx.author.id
-        )
-        
-        if success:
-            embed = discord.Embed(
-                title="✅ Permission Added",
-                description=f"Added `{permission}` to {obj.mention}",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Description", value=PERMISSION_DESCRIPTIONS.get(permission, "No description"), inline=False)
-            embed.set_footer(text=f"Granted by {ctx.author}")
-            await ctx.send(embed=embed, ephemeral=True)
-        else:
-            await ctx.send(f"❌ Failed to add permission.", ephemeral=True)
+    async def perm_add(self, ctx, target: Target, *permissions: str):
+        """Grant one or more permissions"""
+        good, bad = self.valid(permissions)
+        if not good and not bad:
+            return await ctx.send("❌ Name at least one permission.")
+        have = await PermissionSystem.get_permissions(self.bot, ctx.guild, target.id, kind_of(target))
+        added, notes = [], [f"`{discord.utils.escape_markdown(b)[:30]}` isn't a permission" for b in bad]
+        for name in good:
+            problem = grant_problem(ctx, target, name)
+            if problem:
+                notes.append(problem)
+            elif name in have:
+                notes.append(f"already has `{name}`")
+            else:
+                await PermissionSystem.add_permission(
+                    self.bot, ctx.guild, target.id, kind_of(target), name, ctx.author.id)
+                added.append(name)
+        text = f"{target.mention}: " + (", ".join(f"`{a}`" for a in added) or "nothing added")
+        unused = [a for a in added if a not in ACTIVE_PERMISSIONS]
+        if unused:
+            text += f"\n⚠️ No command checks these yet, so they do nothing: {', '.join(unused)}"
+        if notes:
+            text += "\n" + "\n".join(f"• {n}" for n in notes)
+        await self.send(ctx, "✅ Permissions added" if added else "Nothing changed", text,
+                        Colors.SUCCESS if added else Colors.WARNING)
 
     @permission.command(name="remove")
-    async def perm_remove(self, ctx: commands.Context, target: str, permission: str):
-        """Remove a permission - ,,permission remove @user/@role <perm>"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.", ephemeral=True)
-        
-        # Resolve target
-        obj, typ = await self._resolve_target(ctx, target)
-        if not obj:
-            return await ctx.send("❌ Target not found. Please mention a valid user or role.", ephemeral=True)
-        
-        # Check if permission exists
-        existing = await PermissionSystem.get_permissions(self.bot, ctx.guild, obj.id, typ)
-        if permission not in existing:
-            return await ctx.send(f"⚠️ {obj.mention} does not have `{permission}`.", ephemeral=True)
-        
-        # Remove permission
-        success = await PermissionSystem.remove_permission(self.bot, ctx.guild, obj.id, typ, permission)
-        
-        if success:
-            embed = discord.Embed(
-                title="✅ Permission Removed",
-                description=f"Removed `{permission}` from {obj.mention}",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            embed.set_footer(text=f"Removed by {ctx.author}")
-            await ctx.send(embed=embed, ephemeral=True)
-        else:
-            await ctx.send(f"❌ Failed to remove permission.", ephemeral=True)
+    async def perm_remove(self, ctx, target: Target, *permissions: str):
+        """Take away one or more permissions"""
+        have = await PermissionSystem.get_permissions(self.bot, ctx.guild, target.id, kind_of(target))
+        removed = [n for n in self.valid(permissions)[0] if n in have]
+        if not removed:
+            return await ctx.send("❌ They don't have any of those.")
+        for name in removed:
+            await PermissionSystem.remove_permission(self.bot, ctx.guild, target.id, kind_of(target), name)
+        await self.send(ctx, "✅ Permissions removed",
+                        f"{target.mention}: " + ", ".join(f"`{r}`" for r in removed), Colors.WARNING)
 
     @permission.command(name="list")
-    async def perm_list(self, ctx: commands.Context, target: str):
-        """List permissions for a user or role - ,,permission list @user/@role"""
-        # Resolve target
-        obj, typ = await self._resolve_target(ctx, target)
-        if not obj:
-            return await ctx.send("❌ Target not found. Please mention a valid user or role.", ephemeral=True)
-        
-        # Get permissions with details
-        perms_with_details = await PermissionSystem.get_permissions_with_details(
-            self.bot, ctx.guild, obj.id, typ
-        )
-        
-        if not perms_with_details:
-            return await ctx.send(f"📋 {obj.mention} has no permissions.", ephemeral=True)
-        
-        # Group permissions by category
-        categorized = {cat: [] for cat in PERMISSION_CATEGORIES.keys()}
-        categorized["Other"] = []
-        
-        for perm_info in perms_with_details:
-            perm = perm_info['permission']
-            found = False
-            for cat, cat_perms in PERMISSION_CATEGORIES.items():
-                if perm in cat_perms:
-                    categorized[cat].append(perm_info)
-                    found = True
-                    break
-            if not found:
-                categorized["Other"].append(perm_info)
-        
-        # Build embed
-        embed = discord.Embed(
-            title=f"🔐 Permissions for {obj.name}",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        
-        # Determine if target is user or role for display
-        if typ == "user":
-            embed.set_thumbnail(url=obj.display_avatar.url if hasattr(obj, 'display_avatar') else None)
-        
-        for cat, perms_list in categorized.items():
-            if perms_list:
-                # Clean category name (remove emojis for display)
-                clean_cat = cat.split(' ', 1)[-1] if ' ' in cat else cat
-                perm_text = "\n".join([f"• `{p['permission']}` - {p['description'][:40]}" for p in perms_list[:10]])
-                if len(perms_list) > 10:
-                    perm_text += f"\n... and {len(perms_list) - 10} more"
-                embed.add_field(
-                    name=f"📁 {clean_cat}",
-                    value=perm_text,
-                    inline=True
-                )
-        
-        embed.set_footer(text=f"Total: {len(perms_with_details)} permissions")
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_list(self, ctx, *, target: Target = None):
+        """List grants for one target or the whole server"""
+        if target:
+            names = await PermissionSystem.get_permissions(self.bot, ctx.guild, target.id, kind_of(target))
+            return await self.send(ctx, f"🔐 {target.name}",
+                                   "\n".join(f"• `{n}` - {PERMISSION_DESCRIPTIONS.get(n, '')}" for n in sorted(names))
+                                   or "No permissions.")
+        holders = {}
+        for row in await self.grants(ctx.guild.id):
+            mention = f"<@&{row['target_id']}>" if row["target_type"] == "role" else f"<@{row['target_id']}>"
+            holders.setdefault(mention, []).append(row["permission_name"])
+        text = "\n".join(f"{who}: {', '.join(sorted(names))}" for who, names in holders.items())
+        await self.send(ctx, "🔐 All grants", text or "Nothing granted yet.")
 
     @permission.command(name="check")
-    async def perm_check(self, ctx: commands.Context, user: discord.Member, permission: str):
-        """Check if user has a permission - ,,permission check @user <perm>"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.", ephemeral=True)
-        
-        # Check permission
-        has_perm = await has_fake_permission(self.bot, user, ctx.guild, permission)
-        
-        embed = discord.Embed(
-            title="🔍 Permission Check",
-            color=Colors.SUCCESS if has_perm else Colors.ERROR,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="User", value=user.mention, inline=True)
-        embed.add_field(name="Permission", value=f"`{permission}`", inline=True)
-        embed.add_field(name="Result", value="✅ **HAS** permission" if has_perm else "❌ **DOES NOT HAVE** permission", inline=False)
-        embed.add_field(name="Description", value=PERMISSION_DESCRIPTIONS.get(permission, "No description"), inline=False)
-        embed.set_footer(text=f"Checked by {ctx.author}")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_check(self, ctx, member: discord.Member, permission: str):
+        """Test whether someone has a permission, and why"""
+        name = permission.lower()
+        if name not in AVAILABLE_FAKE_PERMISSIONS:
+            return await ctx.send("❌ That isn't a permission.")
+        sources = []
+        if member.guild_permissions.administrator:
+            sources.append("Administrator")
+        if name in await PermissionSystem.get_permissions(self.bot, ctx.guild, member.id, "user"):
+            sources.append("granted directly")
+        for role in member.roles:
+            if name in await PermissionSystem.get_permissions(self.bot, ctx.guild, role.id, "role"):
+                sources.append(f"role {role.mention}")
+        await self.send(ctx, "🔍 Permission check",
+                        f"{member.mention} {'**has**' if sources else 'does **not** have'} `{name}`"
+                        + (f"\nFrom: {', '.join(sources)}" if sources else ""),
+                        Colors.SUCCESS if sources else Colors.ERROR)
 
-    @permission.command(name="all")
-    async def perm_all(self, ctx: commands.Context, category: str = None):
-        """List all available permissions by category - ,,permission all [category]"""
-        embed = discord.Embed(
-            title="📋 Available Permissions",
-            description=f"Total: **{len(AVAILABLE_FAKE_PERMISSIONS)}** permissions",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        
-        if category:
-            # Show specific category
-            category_lower = category.lower()
-            for cat, perms in PERMISSION_CATEGORIES.items():
-                clean_cat = cat.split(' ', 1)[-1].lower() if ' ' in cat else cat.lower()
-                if category_lower in clean_cat:
-                    perm_list = []
-                    for perm in perms:
-                        desc = PERMISSION_DESCRIPTIONS.get(perm, "")
-                        perm_list.append(f"`{perm}` - {desc}")
-                    embed.add_field(
-                        name=f"📁 {cat}",
-                        value="\n".join(perm_list) if perm_list else "No permissions",
-                        inline=False
-                    )
-                    break
-            else:
-                return await ctx.send(f"❌ Category `{category}` not found.", ephemeral=True)
-        else:
-            # Show all categories (condensed)
-            for cat, perms in PERMISSION_CATEGORIES.items():
-                perm_list = []
-                for perm in perms[:5]:  # Show first 5 per category
-                    perm_list.append(f"`{perm}`")
-                value = " ".join(perm_list)
-                if len(perms) > 5:
-                    value += f"\n*... and {len(perms) - 5} more*"
-                embed.add_field(
-                    name=f"📁 {cat}",
-                    value=value,
-                    inline=True
-                )
-        
-        embed.set_footer(text="Use ,,permission info <perm> for details")
-        await ctx.send(embed=embed, ephemeral=True)
+    @permission.command(name="copy")
+    async def perm_copy(self, ctx, source: Target, target: Target):
+        """Copy one target's permissions to another"""
+        names = await PermissionSystem.get_permissions(self.bot, ctx.guild, source.id, kind_of(source))
+        allowed = [n for n in names if not grant_problem(ctx, target, n)]
+        if not allowed:
+            return await ctx.send("❌ Nothing that can be copied.")
+        for name in allowed:
+            await PermissionSystem.add_permission(
+                self.bot, ctx.guild, target.id, kind_of(target), name, ctx.author.id)
+        await self.send(ctx, "✅ Copied", f"{len(allowed)} permissions from {source.mention} to {target.mention}"
+                        + (f" ({len(names) - len(allowed)} not allowed)" if len(allowed) < len(names) else ""),
+                        Colors.SUCCESS)
 
     @permission.command(name="clear")
-    async def perm_clear(self, ctx: commands.Context, target: str):
-        """Clear all permissions from a user or role - ,,permission clear @user/@role"""
-        # Resolve target
-        obj, typ = await self._resolve_target(ctx, target)
-        if not obj:
-            return await ctx.send("❌ Target not found. Please mention a valid user or role.", ephemeral=True)
-        
-        # Get current permissions count
-        perms = await PermissionSystem.get_permissions(self.bot, ctx.guild, obj.id, typ)
-        
-        if not perms:
-            return await ctx.send(f"📋 {obj.mention} has no permissions to clear.", ephemeral=True)
-        
-        # Confirm with user
-        confirm_msg = await ctx.send(
-            f"⚠️ Are you sure you want to clear **{len(perms)}** permissions from {obj.mention}?\n"
-            f"Reply with `yes` within 15 seconds to confirm.",
-            ephemeral=True
-        )
-        
-        def check(m):
-            return m.author == ctx.author and m.content.lower() == 'yes' and m.channel == ctx.channel
-        
-        try:
-            await self.bot.wait_for('message', timeout=15.0, check=check)
-        except asyncio.TimeoutError:
-            await ctx.send("❌ Permission clear cancelled.", ephemeral=True)
-            return
-        
-        # Clear permissions
-        count = await PermissionSystem.clear_permissions(self.bot, ctx.guild, obj.id, typ)
-        
-        embed = discord.Embed(
-            title="🗑️ Permissions Cleared",
-            description=f"Cleared **{count}** permissions from {obj.mention}",
-            color=Colors.WARNING,
-            timestamp=datetime.utcnow()
-        )
-        embed.set_footer(text=f"Cleared by {ctx.author}")
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_clear(self, ctx, *, target: Target):
+        """Remove every permission from a target"""
+        if await self.confirm(ctx, f"Clear all permissions from {target.name}?"):
+            count = await self.forget(ctx.guild, target.id, kind_of(target))
+            await self.send(ctx, "🗑️ Cleared", f"Removed {count} from {target.mention}", Colors.WARNING)
+
+    @permission.command(name="all")
+    async def perm_all(self, ctx, *, category: str = None):
+        """List every permission"""
+        embed = discord.Embed(title="📋 Available permissions", color=Colors.PRIMARY)
+        for title, names in PERMISSION_CATEGORIES.items():
+            if category and category.lower() not in title.lower():
+                continue
+            value = " ".join(f"`{n}`" if n in ACTIVE_PERMISSIONS else f"~~{n}~~" for n in names)
+            embed.add_field(name=title, value=value[:1024], inline=False)
+        if not embed.fields:
+            return await ctx.send("❌ No such category.")
+        embed.set_footer(text="Crossed out: not checked by any command yet")
+        await ctx.send(embed=embed)
 
     @permission.command(name="info")
-    async def perm_info(self, ctx: commands.Context, permission: str):
-        """Show information about a specific permission"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            suggestions = [p for p in AVAILABLE_FAKE_PERMISSIONS if permission in p][:3]
-            suggestion_text = f"\n\n💡 Did you mean: {', '.join(f'`{s}`' for s in suggestions)}" if suggestions else ""
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.{suggestion_text}", ephemeral=True)
-        
-        description = PERMISSION_DESCRIPTIONS.get(permission, "No description available")
-        
-        # Find which category this permission belongs to
-        category = "Other"
-        for cat, perms in PERMISSION_CATEGORIES.items():
-            if permission in perms:
-                category = cat
-                break
-        
-        # Count how many users/roles have this permission
-        users = await PermissionSystem.get_users_with_permission(self.bot, ctx.guild, permission)
-        roles = await PermissionSystem.get_roles_with_permission(self.bot, ctx.guild, permission)
-        
-        # Get native permission mapping
-        from utils.checks import get_native_permission
-        native_perm = get_native_permission(permission)
-        
-        embed = discord.Embed(
-            title=f"🔐 Permission: {permission}",
-            description=description,
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="📁 Category", value=category, inline=True)
-        embed.add_field(name="👥 Users", value=f"```{len(users)}```", inline=True)
-        embed.add_field(name="🎭 Roles", value=f"```{len(roles)}```", inline=True)
-        
-        if native_perm:
-            embed.add_field(name="🔗 Native Fallback", value=f"`{native_perm}`", inline=True)
-        
-        embed.set_footer(text="Fake permissions can be granted to users and roles")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_info(self, ctx, permission: str):
+        """About one permission"""
+        name = permission.lower()
+        if name not in AVAILABLE_FAKE_PERMISSIONS:
+            close = [p for p in AVAILABLE_FAKE_PERMISSIONS if name in p][:3]
+            return await ctx.send("❌ That isn't a permission." + (f" Did you mean: {', '.join(close)}?" if close else ""))
+        users = await PermissionSystem.get_users_with_permission(self.bot, ctx.guild, name)
+        roles = await PermissionSystem.get_roles_with_permission(self.bot, ctx.guild, name)
+        notes = [PERMISSION_DESCRIPTIONS.get(name, ""), f"Granted to {len(users)} users and {len(roles)} roles."]
+        if name in OWNER_ONLY:
+            notes.append("Only the server owner can grant this.")
+        if name not in ACTIVE_PERMISSIONS:
+            notes.append("⚠️ No command checks this yet.")
+        await self.send(ctx, f"🔐 {name}", "\n".join(notes))
+
+    async def holders(self, ctx, permission: str, target_type: str):
+        name = permission.lower()
+        ids = [r["target_id"] for r in await self.grants(ctx.guild.id)
+               if r["permission_name"] == name and r["target_type"] == target_type]
+        mark = "@&" if target_type == "role" else "@"
+        await self.send(ctx, f"{len(ids)} {target_type}s with {name[:40]}",
+                        "\n".join(f"<{mark}{i}> (`{i}`)" for i in ids[:40]) or "None.")
 
     @permission.command(name="users")
-    async def perm_users(self, ctx: commands.Context, permission: str):
-        """List all users with a specific permission"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.", ephemeral=True)
-        
-        user_ids = await PermissionSystem.get_users_with_permission(self.bot, ctx.guild, permission)
-        
-        if not user_ids:
-            return await ctx.send(f"📋 No users have the `{permission}` permission.", ephemeral=True)
-        
-        users = []
-        for uid in user_ids:
-            user = ctx.guild.get_member(uid)
-            if user:
-                users.append(f"{user.mention} (`{user.id}`)")
-        
-        embed = discord.Embed(
-            title=f"👥 Users with `{permission}`",
-            description="\n".join(users[:25]),
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        
-        if len(users) > 25:
-            embed.set_footer(text=f"Showing 25 of {len(users)} users")
-        else:
-            embed.set_footer(text=f"Total: {len(users)} users")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_users(self, ctx, permission: str):
+        """Users granted a permission"""
+        await self.holders(ctx, permission, "user")
 
     @permission.command(name="roles")
-    async def perm_roles(self, ctx: commands.Context, permission: str):
-        """List all roles with a specific permission"""
-        # Validate permission
-        if permission not in AVAILABLE_FAKE_PERMISSIONS:
-            return await ctx.send(f"❌ `{permission}` is not a valid permission.", ephemeral=True)
-        
-        role_ids = await PermissionSystem.get_roles_with_permission(self.bot, ctx.guild, permission)
-        
-        if not role_ids:
-            return await ctx.send(f"📋 No roles have the `{permission}` permission.", ephemeral=True)
-        
-        roles = []
-        for rid in role_ids:
-            role = ctx.guild.get_role(rid)
-            if role:
-                roles.append(f"{role.mention} (`{role.name}`)")
-        
-        embed = discord.Embed(
-            title=f"🎭 Roles with `{permission}`",
-            description="\n".join(roles[:25]),
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        
-        if len(roles) > 25:
-            embed.set_footer(text=f"Showing 25 of {len(roles)} roles")
-        else:
-            embed.set_footer(text=f"Total: {len(roles)} roles")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+    async def perm_roles(self, ctx, permission: str):
+        """Roles granted a permission"""
+        await self.holders(ctx, permission, "role")
 
     @permission.command(name="stats")
-    @commands.has_permissions(administrator=True)
-    async def perm_stats(self, ctx: commands.Context):
-        """Show permission system statistics"""
+    async def perm_stats(self, ctx):
+        """Permission numbers"""
         stats = await PermissionSystem.get_permission_stats(self.bot, ctx.guild)
-        
-        embed = discord.Embed(
-            title="📊 Permission System Stats",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Total Permissions Granted", value=f"```{stats['total']}```", inline=True)
-        embed.add_field(name="Users with Permissions", value=f"```{stats['users_with_perms']}```", inline=True)
-        embed.add_field(name="Roles with Permissions", value=f"```{stats['roles_with_perms']}```", inline=True)
-        
-        if stats['top_permissions']:
-            top_text = "\n".join([f"• `{p['name']}` - {p['count']} grants" for p in stats['top_permissions']])
-            embed.add_field(name="Top Permissions", value=top_text, inline=False)
-        
-        embed.set_footer(text=f"Guild: {ctx.guild.name}")
-        await ctx.send(embed=embed, ephemeral=True)
+        top = "\n".join(f"• `{p['name']}` - {p['count']}" for p in stats["top_permissions"])
+        await self.send(ctx, "📊 Permission stats",
+                        f"Grants: **{stats['total']}**\nUsers: **{stats['users_with_perms']}**\n"
+                        f"Roles: **{stats['roles_with_perms']}**\n{top}")
+
+    @permission.command(name="cleanup")
+    async def perm_cleanup(self, ctx):
+        """Drop grants for departed members and deleted roles"""
+        if not ctx.guild.chunked:
+            await ctx.guild.chunk()  # otherwise present members could look departed
+        stale = set()
+        for row in await self.grants(ctx.guild.id):
+            find = ctx.guild.get_role if row["target_type"] == "role" else ctx.guild.get_member
+            if not find(row["target_id"]):
+                stale.add((row["target_id"], row["target_type"]))
+        if not stale:
+            return await ctx.send("✅ Nothing to clean up.")
+        if await self.confirm(ctx, f"Remove grants for {len(stale)} missing users or roles?"):
+            for target_id, target_type in stale:
+                await self.forget(ctx.guild, target_id, target_type)
+            await ctx.send(f"🧹 Cleaned up {len(stale)}.")
 
     @permission.command(name="export")
-    @commands.has_permissions(administrator=True)
-    async def perm_export(self, ctx: commands.Context):
-        """Export all permissions for this guild"""
-        await ctx.defer(ephemeral=True)
-        
-        export_data = await PermissionSystem.export_permissions(self.bot, ctx.guild)
-        
-        # Create JSON file
-        import json
-        json_str = json.dumps(export_data, indent=2, default=str)
-        
-        # Send as file
-        import io
-        file = discord.File(
-            io.BytesIO(json_str.encode()),
-            filename=f"permissions_export_{ctx.guild.id}.json"
-        )
-        
-        embed = discord.Embed(
-            title="📦 Permission Export",
-            description=f"Exported **{len(export_data['permissions'])}** permissions",
-            color=Colors.SUCCESS,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Guild", value=ctx.guild.name, inline=True)
-        embed.add_field(name="Export Time", value=export_data['exported_at'], inline=True)
-        
-        await ctx.send(embed=embed, file=file, ephemeral=True)
+    async def perm_export(self, ctx):
+        """Save all grants to a file"""
+        data = await PermissionSystem.export_permissions(self.bot, ctx.guild)
+        file = discord.File(io.BytesIO(json.dumps(data, indent=2).encode()),
+                            filename=f"permissions_{ctx.guild.id}.json")
+        await ctx.send(f"📦 {len(data['permissions'])} grants", file=file)
 
     @permission.command(name="import")
-    @commands.has_permissions(administrator=True)
-    async def perm_import(self, ctx: commands.Context):
-        """Import permissions from a JSON file - attach a file with the command"""
-        if not ctx.message.attachments:
-            return await ctx.send("❌ Please attach a JSON export file with this command.", ephemeral=True)
-        
-        await ctx.defer(ephemeral=True)
-        
-        attachment = ctx.message.attachments[0]
-        if not attachment.filename.endswith('.json'):
-            return await ctx.send("❌ Please attach a JSON file.", ephemeral=True)
-        
+    async def perm_import(self, ctx):
+        """Restore grants from an attached export file"""
+        files = ctx.message.attachments
+        if not files or not files[0].filename.endswith(".json") or files[0].size > MAX_IMPORT_BYTES:
+            return await ctx.send("❌ Attach an export `.json` file (under 200 KB).")
         try:
-            import json
-            content = await attachment.read()
-            data = json.loads(content)
-            
-            count = await PermissionSystem.import_permissions(self.bot, ctx.guild, data)
-            
-            embed = discord.Embed(
-                title="📥 Permission Import",
-                description=f"Imported **{count}** permissions",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        except json.JSONDecodeError:
-            await ctx.send("❌ Invalid JSON file.", ephemeral=True)
-        except Exception as e:
-            await ctx.send(f"❌ Import failed: {e}", ephemeral=True)
+            entries = json.loads(await files[0].read())["permissions"]
+            entries = [(int(e["target_id"]), e["target_type"], e["permission"]) for e in entries]
+        except (ValueError, KeyError, TypeError):
+            return await ctx.send("❌ That isn't a permission export file.")
+        added = skipped = 0
+        for target_id, target_type, name in entries:
+            target = (ctx.guild.get_role(target_id) if target_type == "role"
+                      else ctx.guild.get_member(target_id) if target_type == "user" else None)
+            if not target or name not in AVAILABLE_FAKE_PERMISSIONS or grant_problem(ctx, target, name):
+                skipped += 1
+                continue
+            await PermissionSystem.add_permission(
+                self.bot, ctx.guild, target_id, target_type, name, ctx.author.id)
+            added += 1
+        await self.send(ctx, "📥 Import done", f"Imported {added}, skipped {skipped}.", Colors.SUCCESS)
 
-    async def _resolve_target(self, ctx: commands.Context, target: str) -> Tuple[Optional[Union[discord.Member, discord.Role]], Optional[str]]:
-        """Resolve target as role or member with caching"""
-        cache_key = f"{ctx.guild.id}:{target}"
-        
-        # Check cache
-        if cache_key in self._resolve_cache:
-            return self._resolve_cache[cache_key]
-        
-        # Try as role first
-        try:
-            role = await commands.RoleConverter().convert(ctx, target)
-            result = (role, "role")
-            self._resolve_cache[cache_key] = result
-            return result
-        except commands.BadArgument:
-            pass
-        
-        # Try as member
-        try:
-            member = await commands.MemberConverter().convert(ctx, target)
-            result = (member, "user")
-            self._resolve_cache[cache_key] = result
-            return result
-        except commands.BadArgument:
-            pass
-        
-        return (None, None)
+    @commands.Cog.listener()
+    async def on_guild_role_delete(self, role):
+        await self.forget(role.guild, role.id, "role")
 
 
-# ========== SETUP FUNCTION ==========
 async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
     await bot.add_cog(FakePermissions(bot))
-    print("✅ FakePermissions cog loaded")
