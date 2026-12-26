@@ -64,6 +64,7 @@ SETTINGS = [
     ("vanity_role", "Vanity", "Reward role", "role", "guild_settings", "vanity_role", "0"),
     ("vanity_channel", "Vanity", "Log channel", "channel", "guild_settings", "vanity_channel", "0"),
     ("vanity_strict", "Vanity", "Strict mode", "toggle", "guild_settings", "vanity_strict", "0"),
+    ("vanity_message", "Vanity", "Reward message", "text", "guild_settings", "vanity_message", ""),
 ]
 BY_KEY = {s[0]: s for s in SETTINGS}
 # Not shown as a normal field, but saved and undoable the same way

@@ -1,577 +1,447 @@
+import asyncio
+import time
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
+
 import discord
 from discord.ext import commands
+
+from config import Colors
 from systems.database import Database
-from datetime import datetime
-import asyncio
-from typing import Optional, Dict, Any, List, Tuple
 
-# Try to import Colors and formatters, fallback if not available
-try:
-    from config import Colors
-except ImportError:
-    class Colors:
-        PRIMARY = 0x2d8a4e
-        SUCCESS = 0x57f287
-        ERROR = 0xed4245
-        WARNING = 0xfee75c
+CACHE_TTL = 30  # seconds; also how long dashboard changes take to apply
+SCAN_EVERY = 300
+MAX_CODES = 10
+DEFAULT_MESSAGE = "🎭 {user} is repping **{code}** and earned {role}. Thank you!"
 
-try:
-    from utils.formatters import format_date
-except ImportError:
-    def format_date(dt: datetime) -> str:
-        return dt.strftime("%Y-%m-%d %H:%M UTC") if dt else "Never"
+# Anyone can put a word in their status, so the reward role must not carry any of these
+DANGEROUS = (
+    "administrator", "manage_guild", "manage_roles", "manage_channels", "manage_webhooks",
+    "manage_messages", "manage_nicknames", "manage_expressions", "manage_threads", "manage_events",
+    "ban_members", "kick_members", "moderate_members", "mention_everyone", "view_audit_log",
+    "move_members", "mute_members", "deafen_members",
+)
+
+
+def split_codes(text: Optional[str]) -> List[str]:
+    codes = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if part and part.lower() not in (c.lower() for c in codes):
+            codes.append(part)
+    return codes
+
+
+def is_dangerous(role: discord.Role) -> bool:
+    return any(getattr(role.permissions, name, False) for name in DANGEROUS)
+
+
+def custom_status(member: discord.Member) -> str:
+    return " ".join(a.name for a in member.activities
+                    if isinstance(a, discord.CustomActivity) and a.name)
+
+
+def matched_code(member: discord.Member, codes: List[str], strict: bool) -> Optional[str]:
+    """Strict: only the custom status counts. Normal: names and activities count too."""
+    if strict:
+        texts = [custom_status(member)]
+    else:
+        texts = [a.name for a in member.activities if a.name]
+        texts += [member.name, member.global_name, member.nick]
+    for code in codes:
+        if any(code.casefold() in text.casefold() for text in texts if text):
+            return code
+    return None
 
 
 class Vanity(commands.Cog):
-    """Vanity role system - grants roles based on user presence (status, activity, name)"""
-    
+    """Vanity role system - rewards members who rep your server"""
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._vanity_check_task: Optional[asyncio.Task] = None
+        self._task: Optional[asyncio.Task] = None
+        self._cache: Dict[int, tuple] = {}
         self._last_scan: Dict[int, datetime] = {}
-        self._config_cache: Dict[int, Dict[str, Any]] = {}
-        self._cache_ttl = 60  # 60 seconds cache
+        self._busy = set()  # (guild, member) being updated, so nobody is thanked twice
+        self._scanning = set()
 
     async def cog_load(self):
-        """Start vanity check loop when cog loads"""
-        self._vanity_check_task = asyncio.create_task(self._check_vanity_loop())
-        print("✅ Vanity cog loaded")
+        self._task = asyncio.create_task(self._scan_loop())
 
     async def cog_unload(self):
-        """Cancel vanity check loop when cog unloads"""
-        if self._vanity_check_task:
-            self._vanity_check_task.cancel()
-        self._config_cache.clear()
+        if self._task:
+            self._task.cancel()
 
-    async def _get_guild_config(self, guild_id: int) -> Dict[str, Any]:
-        """Get vanity configuration for a guild with caching"""
-        if guild_id in self._config_cache:
-            return self._config_cache[guild_id]
-        
-        db = Database()
+    # ---------- settings ----------
+    async def config(self, guild_id: int) -> dict:
+        cached = self._cache.get(guild_id)
+        if cached and time.monotonic() - cached[0] < CACHE_TTL:
+            return cached[1]
+        rows = await Database().fetchall(
+            "SELECT setting, value FROM guild_settings WHERE guild_id = ? AND setting LIKE 'vanity_%'",
+            (guild_id,))
+        raw = {row["setting"][len("vanity_"):]: row["value"] for row in rows}
+        config = {
+            "enabled": raw.get("enabled") == "1",
+            "codes": split_codes(raw.get("code")),
+            "role_id": int(raw.get("role") or 0),
+            "channel_id": int(raw.get("channel") or 0),
+            "strict": raw.get("strict") == "1",
+            "message": raw.get("message") or DEFAULT_MESSAGE,
+            "ignored": {int(i) for i in (raw.get("ignored") or "").split(",") if i.isdecimal()},
+        }
+        self._cache[guild_id] = (time.monotonic(), config)
+        return config
+
+    async def save(self, guild_id: int, name: str, value: str):
+        await Database().execute(
+            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?)",
+            (guild_id, f"vanity_{name}", value))
+        self._cache.pop(guild_id, None)
+
+    def reward_role(self, guild: discord.Guild, config: dict) -> Optional[discord.Role]:
+        """The configured role, only if it is safe and possible to hand out."""
+        role = guild.get_role(config["role_id"])
+        if not role or role.is_default() or role.managed or is_dangerous(role):
+            return None
+        if role >= guild.me.top_role or not guild.me.guild_permissions.manage_roles:
+            return None
+        return role
+
+    # ---------- giving and removing ----------
+    async def update_member(self, member: discord.Member, config: dict, announce: bool = True) -> Optional[str]:
+        """Returns "added", "removed" or None."""
+        if member.bot or not config["enabled"] or not config["codes"]:
+            return None
+        role = self.reward_role(member.guild, config)
+        key = (member.guild.id, member.id)
+        if not role or key in self._busy:
+            return None
+
+        code = None if member.id in config["ignored"] else matched_code(member, config["codes"], config["strict"])
+        has_role = role in member.roles
+        if bool(code) == has_role:
+            return None
+        # Discord hides the status of offline members, so that is no reason to take the role away
+        if has_role and member.status is discord.Status.offline and member.id not in config["ignored"]:
+            return None
+
+        self._busy.add(key)
         try:
-            config = {
-                'enabled': False,
-                'code': None,
-                'role_id': None,
-                'channel_id': None,
-                'strict': False
-            }
-            
-            # Get all vanity settings
-            rows = await db.fetchall(
-                "SELECT setting, value FROM guild_settings WHERE guild_id = ? AND setting LIKE 'vanity_%'",
-                (guild_id,)
-            )
-            
-            for row in rows:
-                setting = row['setting'].replace('vanity_', '')
-                if setting == 'enabled':
-                    config['enabled'] = row['value'] == '1'
-                elif setting == 'code':
-                    config['code'] = row['value']
-                elif setting == 'role':
-                    config['role_id'] = int(row['value']) if row['value'] else None
-                elif setting == 'channel':
-                    config['channel_id'] = int(row['value']) if row['value'] else None
-                elif setting == 'strict':
-                    config['strict'] = row['value'] == '1'
-            
-            self._config_cache[guild_id] = config
-            return config
-            
+            if code:
+                await member.add_roles(role, reason=f"Vanity reward: {code}")
+                if announce:
+                    await self.announce(member, role, code, config)
+                return "added"
+            await member.remove_roles(role, reason="Vanity: no longer repping")
+            return "removed"
+        except discord.HTTPException as e:
+            print(f"[ VANITY ] Could not update {member.id}: {e}")
+            return None
         finally:
-            await db.close()
+            self._busy.discard(key)
 
-    async def _invalidate_cache(self, guild_id: int):
-        """Invalidate cache for a guild"""
-        self._config_cache.pop(guild_id, None)
+    def render(self, member: discord.Member, role: discord.Role, code: str, config: dict) -> str:
+        values = {
+            "{user}": member.mention, "{username}": member.display_name, "{role}": role.name,
+            "{code}": code, "{server}": member.guild.name,
+            "{count}": str(sum(not m.bot for m in role.members)),
+        }
+        text = config["message"]
+        for placeholder, value in values.items():
+            text = text.replace(placeholder, value)
+        return text[:2000]
 
-    def _get_user_text(self, member: discord.Member, include_status: bool = False) -> str:
-        """Get all text from user for vanity matching"""
-        parts = []
-        
-        # Activities
-        for activity in member.activities:
-            if isinstance(activity, (discord.CustomActivity, discord.Activity, discord.Streaming)):
-                if activity.name:
-                    parts.append(activity.name)
-            elif isinstance(activity, discord.Game):
-                if activity.name:
-                    parts.append(activity.name)
-        
-        # Name and nickname
-        if member.nick:
-            parts.append(member.nick)
-        parts.append(member.name)
-        
-        # Status (if strict mode)
-        if include_status:
-            parts.append(str(member.status.value))
-        
-        return ' '.join(parts).lower()
+    async def announce(self, member, role, code, config):
+        channel = member.guild.get_channel(config["channel_id"])
+        if not channel:
+            return
+        try:
+            await channel.send(self.render(member, role, code, config),
+                               allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False))
+        except discord.HTTPException as e:
+            print(f"[ VANITY ] Could not post in {channel.id}: {e}")
 
-    def _check_match(self, member: discord.Member, code: str, strict: bool) -> bool:
-        """Check if member matches vanity code"""
-        if not code:
-            return False
-        
-        user_text = self._get_user_text(member, strict)
-        return code.lower() in user_text
+    async def scan(self, guild: discord.Guild) -> Optional[tuple]:
+        """Check everyone. Returns (added, removed), or None if a scan is already running."""
+        if guild.id in self._scanning:
+            return None
+        self._scanning.add(guild.id)
+        try:
+            added, removed = [], []
+            config = await self.config(guild.id)
+            for member in list(guild.members):
+                # Thank only the first few, so a big first scan doesn't flood the channel
+                result = await self.update_member(member, config, announce=len(added) < 10)
+                if result:
+                    (added if result == "added" else removed).append(member.mention)
+                    await asyncio.sleep(0.5)  # rate limits
+            self._last_scan[guild.id] = datetime.now(timezone.utc)
+            return added, removed
+        finally:
+            self._scanning.discard(guild.id)
 
-    async def _scan_guild(self, guild: discord.Guild) -> Tuple[int, int, List[str], List[str]]:
-        """Scan guild for vanity matches and update roles"""
-        config = await self._get_guild_config(guild.id)
-        
-        if not config['enabled'] or not config['code'] or not config['role_id']:
-            return 0, 0, [], []
-        
-        role = guild.get_role(config['role_id'])
-        if not role:
-            return 0, 0, [], []
-        
-        # Check role hierarchy
-        if role.position >= guild.me.top_role.position:
-            return 0, 0, [], []
-        
-        log_channel = guild.get_channel(config['channel_id']) if config['channel_id'] else None
-        added = []
-        removed = []
-        added_count = 0
-        removed_count = 0
-        
-        # Process members in batches to avoid rate limits
-        for member in guild.members:
-            if member.bot:
-                continue
-            
-            has_match = self._check_match(member, config['code'], config['strict'])
-            has_role = role in member.roles
-            
-            if has_match and not has_role:
-                try:
-                    await member.add_roles(role, reason=f"Vanity reward: {config['code']}")
-                    added_count += 1
-                    added.append(member.mention)
-                    if len(added) <= 10 and log_channel:
-                        await log_channel.send(f"🎭 {member.mention} earned the vanity role.")
-                except Exception as e:
-                    print(f"Error adding vanity role to {member}: {e}")
-                    
-            elif not has_match and has_role:
-                try:
-                    await member.remove_roles(role, reason=f"Vanity removed: {config['code']}")
-                    removed_count += 1
-                    removed.append(member.mention)
-                    if len(removed) <= 10 and log_channel:
-                        await log_channel.send(f"📤 {member.mention} lost the vanity role.")
-                except Exception as e:
-                    print(f"Error removing vanity role from {member}: {e}")
-            
-            # Small delay to avoid rate limits during large scans
-            await asyncio.sleep(0.05)
-        
-        self._last_scan[guild.id] = datetime.utcnow()
-        
-        return added_count, removed_count, added[:10], removed[:10]
-
-    async def _check_vanity_loop(self):
-        """Background task to periodically scan all guilds"""
+    async def _scan_loop(self):
+        """Backup for anything the live events missed, such as changes while the bot was down."""
         await self.bot.wait_until_ready()
-        
         while not self.bot.is_closed():
             try:
-                db = Database()
-                try:
-                    # Get all guilds with vanity enabled
-                    rows = await db.fetchall(
-                        "SELECT guild_id FROM guild_settings WHERE setting = 'vanity_enabled' AND value = '1'"
-                    )
-                    
-                    for row in rows:
-                        guild = self.bot.get_guild(row['guild_id'])
-                        if guild:
-                            await self._scan_guild(guild)
-                            
-                finally:
-                    await db.close()
-                    
-            except asyncio.CancelledError:
-                break
+                rows = await Database().fetchall(
+                    "SELECT guild_id FROM guild_settings WHERE setting = 'vanity_enabled' AND value = '1'")
+                for row in rows:
+                    guild = self.bot.get_guild(row["guild_id"])
+                    if guild:
+                        await self.scan(guild)
             except Exception as e:
-                print(f"Vanity loop error: {e}")
-            
-            await asyncio.sleep(300)  # Scan every 5 minutes
+                print(f"[ VANITY ] Scan loop error: {e}")
+            await asyncio.sleep(SCAN_EVERY)
 
-    # ========== COMMANDS ==========
-    
+    # ---------- live events ----------
+    async def refresh(self, member: discord.Member):
+        await self.update_member(member, await self.config(member.guild.id))
+
+    @commands.Cog.listener()
+    async def on_presence_update(self, before, after):
+        if before.activities != after.activities or before.status != after.status:
+            await self.refresh(after)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before, after):
+        if before.nick != after.nick:
+            await self.refresh(after)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member):
+        await self.refresh(member)
+
+    # ---------- commands ----------
+    async def done(self, ctx, title: str, text: str = "", color: int = Colors.SUCCESS):
+        await ctx.send(embed=discord.Embed(title=title, description=text[:4000] or None, color=color))
+
     @commands.group(name="vanity", aliases=["v"], invoke_without_command=True)
+    @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
-    async def vanity(self, ctx: commands.Context):
-        """Vanity role system - grants roles based on user presence"""
-        embed = discord.Embed(
-            title="🎭 Vanity Role System",
-            description="```\n,,vanity code <text>       - Set vanity keyword\n,,vanity role @role        - Set reward role\n,,vanity channel #channel  - Set log channel\n,,vanity strict on/off     - Enable strict mode (checks status)\n,,vanity on|off            - Enable/disable system\n,,vanity check @user       - Check if user matches\n,,vanity scan              - Manual server scan\n,,vanity show              - Show current config\n,,vanity stats             - Show statistics\n,,vanity reset             - Reset all settings\n```",
-            color=Colors.PRIMARY
-        )
-        embed.add_field(
-            name="How it works",
-            value="Users who have the vanity keyword in their **name, nickname, activity, or status** (strict mode) will receive the reward role.",
-            inline=False
-        )
-        embed.add_field(
-            name="Examples",
-            value="• `,,vanity code Wings` - Users with 'Wings' in presence get role\n• `,,vanity strict on` - Also checks custom status\n• `,,vanity role @Member` - Role to grant",
-            inline=False
-        )
-        await ctx.send(embed=embed, ephemeral=True)
+    async def vanity(self, ctx):
+        """Vanity role system - rewards members who rep your server"""
+        p = ctx.clean_prefix
+        lines = (
+            ("code <word, word>", "set the keywords"), ("add <word> / delkey <word>", "change one keyword"),
+            ("role @role", "reward role"), ("channel #channel", "where thank-you messages go"),
+            ("message <text>", "custom thank-you message"), ("strict on/off", "count the custom status only"),
+            ("ignore @user / unignore @user", "exclude someone"), ("on / off", "enable or disable"),
+            ("check @user", "test one member"), ("list", "who is repping"), ("scan", "check everyone now"),
+            ("show / stats", "settings and numbers"), ("reset", "clear everything"))
+        await self.done(ctx, "🎭 Vanity Role System",
+                        "\n".join(f"`{p}vanity {usage}` - {text}" for usage, text in lines), Colors.PRIMARY)
+
+    async def set_codes(self, ctx, codes: List[str]):
+        if len(codes) > MAX_CODES or any(not 2 <= len(c) <= 50 for c in codes):
+            return await ctx.send(f"❌ Use up to {MAX_CODES} keywords of 2-50 characters each.")
+        await self.save(ctx.guild.id, "code", ",".join(codes))
+        shown = ", ".join(f"`{c}`" for c in codes) or "none"
+        await self.done(ctx, "✅ Keywords updated", f"Keywords: {shown}")
 
     @vanity.command(name="code")
-    async def v_code(self, ctx: commands.Context, *, code: str):
-        """Set vanity keyword - ,,vanity code Wings"""
-        if len(code) > 50:
-            return await ctx.send("❌ Code must be 50 characters or less.", ephemeral=True)
-        
-        if len(code) < 2:
-            return await ctx.send("❌ Code must be at least 2 characters.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_code', ?)",
-                (ctx.guild.id, code)
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Vanity Code Set",
-                description=f"Code: `{code}`\nUsers with this keyword in their presence will get the reward role.",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def v_code(self, ctx, *, words: str):
+        """Set the keywords, separated by commas"""
+        await self.set_codes(ctx, split_codes(words))
+
+    @vanity.command(name="add")
+    async def v_add(self, ctx, *, word: str):
+        """Add a keyword"""
+        codes = (await self.config(ctx.guild.id))["codes"]
+        await self.set_codes(ctx, split_codes(",".join(codes + [word])))
+
+    @vanity.command(name="delkey")
+    async def v_delkey(self, ctx, *, word: str):
+        """Remove a keyword"""
+        codes = (await self.config(ctx.guild.id))["codes"]
+        left = [c for c in codes if c.lower() != word.strip().lower()]
+        if len(left) == len(codes):
+            return await ctx.send("❌ That keyword isn't set.")
+        await self.set_codes(ctx, left)
 
     @vanity.command(name="role")
-    async def v_role(self, ctx: commands.Context, role: discord.Role):
-        """Set reward role - ,,vanity role @VanityMember"""
+    async def v_role(self, ctx, *, role: discord.Role):
+        """Set the reward role"""
         if role.is_default() or role.managed:
-            return await ctx.send("❌ Cannot use that role (default or managed).", ephemeral=True)
-        
-        if role.position >= ctx.guild.me.top_role.position:
-            return await ctx.send(f"❌ My role is not high enough to assign {role.mention}.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_role', ?)",
-                (ctx.guild.id, str(role.id))
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Reward Role Set",
-                description=f"Reward role: {role.mention}",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+            return await ctx.send("❌ Cannot use that role (default or managed).")
+        if is_dangerous(role):
+            return await ctx.send("❌ That role has staff permissions. Anyone can edit their status, so pick another.")
+        if role >= ctx.guild.me.top_role:
+            return await ctx.send("❌ My highest role must be above that role.")
+        if ctx.author.id != ctx.guild.owner_id and role >= ctx.author.top_role:
+            return await ctx.send("❌ You can only use a role below your own.")
+        await self.save(ctx.guild.id, "role", str(role.id))
+        await self.done(ctx, "✅ Reward role set", role.mention)
 
     @vanity.command(name="channel")
-    async def v_channel(self, ctx: commands.Context, channel: discord.TextChannel):
-        """Set log channel - ,,vanity channel #logs"""
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_channel', ?)",
-                (ctx.guild.id, str(channel.id))
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Log Channel Set",
-                description=f"Log channel: {channel.mention}",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def v_channel(self, ctx, channel: discord.TextChannel = None):
+        """Set the thank-you channel (none turns messages off)"""
+        await self.save(ctx.guild.id, "channel", str(channel.id if channel else 0))
+        await self.done(ctx, "✅ Channel updated", channel.mention if channel else "Messages are off.")
+
+    @vanity.command(name="message")
+    async def v_message(self, ctx, *, text: str = None):
+        """Custom thank-you message: {user} {username} {role} {code} {server} {count}"""
+        if text and len(text) > 1000:
+            return await ctx.send("❌ Keep it under 1000 characters.")
+        if text and text.lower() == "reset":
+            text = ""
+        if text is None:
+            current = (await self.config(ctx.guild.id))["message"]
+            return await self.done(ctx, "Current message", f"{current}\n\nPlaceholders: `{{user}}` `{{username}}` "
+                                   "`{role}` `{code}` `{server}` `{count}`. Use `message reset` for the default.")
+        await self.save(ctx.guild.id, "message", text)
+        await self.done(ctx, "✅ Message updated", text or DEFAULT_MESSAGE)
 
     @vanity.command(name="strict")
-    async def v_strict(self, ctx: commands.Context, state: str):
-        """Enable strict mode (also checks user status) - ,,vanity strict on"""
-        if state.lower() not in ("on", "off"):
-            return await ctx.send("❌ Use 'on' or 'off'", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_strict', ?)",
-                (ctx.guild.id, "1" if state.lower() == "on" else "0")
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Strict Mode Updated",
-                description=f"Strict mode: **{state.upper()}**\n{'Now checking user status (online, idle, dnd, etc.)' if state.lower() == 'on' else 'Only checking name, nickname, and activity'}",
-                color=Colors.SUCCESS if state.lower() == "on" else Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def v_strict(self, ctx, state: bool):
+        """Strict mode: only the custom status counts"""
+        await self.save(ctx.guild.id, "strict", "1" if state else "0")
+        await self.done(ctx, "✅ Strict mode " + ("ON" if state else "OFF"),
+                        "Only the custom status counts." if state else "Names, nickname and activities count too.")
+
+    async def set_ignored(self, ctx, member: discord.Member, ignore: bool):
+        ignored = set((await self.config(ctx.guild.id))["ignored"])
+        (ignored.add if ignore else ignored.discard)(member.id)
+        await self.save(ctx.guild.id, "ignored", ",".join(map(str, sorted(ignored))))
+        await self.refresh(member)
+        await self.done(ctx, "✅ Ignored" if ignore else "✅ No longer ignored", member.mention)
+
+    @vanity.command(name="ignore")
+    async def v_ignore(self, ctx, *, member: discord.Member):
+        """Exclude a member from the reward"""
+        await self.set_ignored(ctx, member, True)
+
+    @vanity.command(name="unignore")
+    async def v_unignore(self, ctx, *, member: discord.Member):
+        """Stop excluding a member"""
+        await self.set_ignored(ctx, member, False)
 
     @vanity.command(name="on")
-    async def v_on(self, ctx: commands.Context):
-        """Enable vanity system"""
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_enabled', '1')",
-                (ctx.guild.id,)
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Vanity System Enabled",
-                description="The system will now automatically scan and assign roles.",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def v_on(self, ctx):
+        """Enable the vanity system"""
+        config = await self.config(ctx.guild.id)
+        if not config["codes"] or not self.reward_role(ctx.guild, config):
+            return await ctx.send("❌ First set a keyword and a reward role I can give "
+                                  "(below my role, no staff permissions, and I need Manage Roles).")
+        await self.save(ctx.guild.id, "enabled", "1")
+        await self.done(ctx, "✅ Vanity enabled", f"Run `{ctx.clean_prefix}vanity scan` to check everyone now.")
 
     @vanity.command(name="off")
-    async def v_off(self, ctx: commands.Context):
-        """Disable vanity system"""
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, 'vanity_enabled', '0')",
-                (ctx.guild.id,)
-            )
-            await self._invalidate_cache(ctx.guild.id)
-            
-            embed = discord.Embed(
-                title="✅ Vanity System Disabled",
-                description="The system will no longer scan or assign roles.",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def v_off(self, ctx):
+        """Disable the vanity system"""
+        await self.save(ctx.guild.id, "enabled", "0")
+        await self.done(ctx, "✅ Vanity disabled", "Members keep their roles.", Colors.WARNING)
 
     @vanity.command(name="check")
-    async def v_check(self, ctx: commands.Context, member: discord.Member):
-        """Check if a user matches the vanity code - ,,vanity check @user"""
-        config = await self._get_guild_config(ctx.guild.id)
-        
-        if not config['code']:
-            return await ctx.send("❌ No vanity code set. Use `,,vanity code <text>` first.", ephemeral=True)
-        
-        has_match = self._check_match(member, config['code'], config['strict'])
-        
-        # Get user's presence details
-        activities = []
-        for activity in member.activities:
-            if isinstance(activity, (discord.CustomActivity, discord.Activity, discord.Streaming)):
-                activities.append(activity.name or "Unknown")
-            elif isinstance(activity, discord.Game):
-                activities.append(activity.name or "Unknown")
-        
-        activity_text = ', '.join(activities) if activities else "None"
-        
-        embed = discord.Embed(
-            title="🎭 Vanity Check",
-            color=Colors.SUCCESS if has_match else Colors.ERROR,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="User", value=member.mention, inline=True)
-        embed.add_field(name="Vanity Code", value=f"```\n{config['code']}\n```", inline=True)
-        embed.add_field(name="Result", value=f"```\n{'✅ MATCH' if has_match else '❌ NO MATCH'}\n```", inline=True)
-        
-        embed.add_field(
-            name="Details",
-            value=f"```\nName: {member.name}\nNickname: {member.nick or 'None'}\nStatus: {str(member.status.value) if config['strict'] else 'Not checked'}\nActivity: {activity_text[:100]}\n```",
-            inline=False
-        )
-        
-        embed.set_thumbnail(url=member.display_avatar.url)
-        await ctx.send(embed=embed, ephemeral=True)
+    async def v_check(self, ctx, *, member: discord.Member):
+        """Test whether a member matches"""
+        config = await self.config(ctx.guild.id)
+        if not config["codes"]:
+            return await ctx.send("❌ No keyword set.")
+        code = matched_code(member, config["codes"], config["strict"])
+        status = discord.utils.escape_markdown(custom_status(member)) or "None"
+        lines = [f"**Result:** {'✅ matches `' + code + '`' if code else '❌ no match'}",
+                 f"**Custom status:** {status[:200]}", f"**Online:** {member.status}",
+                 f"**Ignored:** {'yes' if member.id in config['ignored'] else 'no'}"]
+        if member.status is discord.Status.offline:
+            lines.append("Offline members' statuses are hidden, so their role is left as it is.")
+        await self.done(ctx, f"🎭 {member.display_name}", "\n".join(lines), Colors.PRIMARY)
+
+    @vanity.command(name="list")
+    async def v_list(self, ctx, page: int = 1):
+        """Show who has the reward role"""
+        role = ctx.guild.get_role((await self.config(ctx.guild.id))["role_id"])
+        if not role:
+            return await ctx.send("❌ No reward role set.")
+        members = sorted((m for m in role.members if not m.bot), key=lambda m: m.display_name.lower())
+        pages = max(1, (len(members) + 19) // 20)
+        page = max(1, min(page, pages))
+        text = "\n".join(m.mention for m in members[(page - 1) * 20:page * 20]) or "Nobody yet."
+        await self.done(ctx, f"🎭 {len(members)} repping · page {page}/{pages}", text, Colors.PRIMARY)
 
     @vanity.command(name="scan")
     @commands.has_permissions(administrator=True)
-    async def v_scan(self, ctx: commands.Context):
-        """Manually scan the server for vanity matches"""
-        await ctx.defer(ephemeral=True)
-        
-        config = await self._get_guild_config(ctx.guild.id)
-        
-        if not config['code']:
-            return await ctx.send("❌ No vanity code set. Use `,,vanity code <text>` first.", ephemeral=True)
-        
-        if not config['role_id']:
-            return await ctx.send("❌ No reward role set. Use `,,vanity role @role` first.", ephemeral=True)
-        
-        status_msg = await ctx.send("🔄 Scanning server for vanity matches...", ephemeral=True)
-        
-        added_count, removed_count, added, removed = await self._scan_guild(ctx.guild)
-        
-        embed = discord.Embed(
-            title="✅ Vanity Scan Complete",
-            color=Colors.SUCCESS,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Roles Added", value=f"```\n{added_count}\n```", inline=True)
-        embed.add_field(name="Roles Removed", value=f"```\n{removed_count}\n```", inline=True)
-        
-        if added:
-            embed.add_field(name="Added to", value="\n".join(added), inline=False)
-        if removed:
-            embed.add_field(name="Removed from", value="\n".join(removed), inline=False)
-        
-        last_scan = self._last_scan.get(ctx.guild.id)
-        if last_scan:
-            embed.set_footer(text=f"Last scan: {format_date(last_scan)}")
-        
-        await status_msg.edit(content=None, embed=embed)
+    async def v_scan(self, ctx):
+        """Check every member now"""
+        config = await self.config(ctx.guild.id)
+        if not config["enabled"] or not config["codes"] or not self.reward_role(ctx.guild, config):
+            return await ctx.send("❌ Set a keyword and a usable reward role, then turn vanity on.")
+        message = await ctx.send("🔄 Scanning...")
+        result = await self.scan(ctx.guild)
+        if result is None:
+            return await message.edit(content="⏳ A scan is already running.")
+        await message.edit(content=f"✅ Scan done: **{len(result[0])}** added, **{len(result[1])}** removed.")
 
     @vanity.command(name="show")
-    async def v_show(self, ctx: commands.Context):
-        """Show current vanity configuration"""
-        config = await self._get_guild_config(ctx.guild.id)
-        
-        role = ctx.guild.get_role(config['role_id']) if config['role_id'] else None
-        log_channel = ctx.guild.get_channel(config['channel_id']) if config['channel_id'] else None
-        
-        embed = discord.Embed(
-            title="🎭 Vanity Configuration",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Status", value=f"```\n{'🟢 ON' if config['enabled'] else '🔴 OFF'}\n```", inline=True)
-        embed.add_field(name="Vanity Code", value=f"```\n{config['code'] or 'Not set'}\n```", inline=True)
-        embed.add_field(name="Reward Role", value=f"```\n{role.mention if role else 'Not set'}\n```", inline=True)
-        embed.add_field(name="Log Channel", value=f"```\n{log_channel.mention if log_channel else 'Not set'}\n```", inline=True)
-        embed.add_field(name="Strict Mode", value=f"```\n{'ON' if config['strict'] else 'OFF'}\n```", inline=True)
-        
-        last_scan = self._last_scan.get(ctx.guild.id)
-        if last_scan:
-            embed.set_footer(text=f"Last scan: {format_date(last_scan)}")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+    async def v_show(self, ctx):
+        """Show the current settings"""
+        config = await self.config(ctx.guild.id)
+        role = ctx.guild.get_role(config["role_id"])
+        channel = ctx.guild.get_channel(config["channel_id"])
+        embed = discord.Embed(title="🎭 Vanity Settings", color=Colors.PRIMARY)
+        for name, value in (
+            ("Status", "🟢 On" if config["enabled"] else "🔴 Off"),
+            ("Keywords", ", ".join(config["codes"]) or "Not set"),
+            ("Reward role", role.mention if role else "Not set"),
+            ("Channel", channel.mention if channel else "Not set"),
+            ("Strict", "On" if config["strict"] else "Off"), ("Ignored", str(len(config["ignored"])))):
+            embed.add_field(name=name, value=value[:1024])
+        embed.add_field(name="Message", value=config["message"][:1024], inline=False)
+        if role and not self.reward_role(ctx.guild, config):
+            embed.add_field(name="⚠️ Problem", inline=False,
+                            value="I can't give this role. Check my role position, Manage Roles, "
+                                  "and that the role has no staff permissions.")
+        await ctx.send(embed=embed)
+
+    @vanity.command(name="stats")
+    async def v_stats(self, ctx):
+        """Show how many members are repping"""
+        role = ctx.guild.get_role((await self.config(ctx.guild.id))["role_id"])
+        if not role:
+            return await ctx.send("❌ No reward role set.")
+        total = sum(not m.bot for m in ctx.guild.members)
+        repping = sum(not m.bot for m in role.members)
+        last = self._last_scan.get(ctx.guild.id)
+        text = f"**{repping:,}** of **{total:,}** members ({repping / max(total, 1):.1%})"
+        if last:
+            text += f"\nLast scan {discord.utils.format_dt(last, 'R')}"
+        await self.done(ctx, "🎭 Vanity Stats", text, Colors.PRIMARY)
 
     @vanity.command(name="reset")
     @commands.has_permissions(administrator=True)
-    async def v_reset(self, ctx: commands.Context):
-        """Reset all vanity settings"""
-        # Confirm reset
-        confirm_msg = await ctx.send(
-            "⚠️ Are you sure you want to reset all vanity settings?\n"
-            "This will remove the vanity role from all members.\n"
-            "Reply with `yes` within 15 seconds to confirm.",
-            ephemeral=True
-        )
-        
+    async def v_reset(self, ctx):
+        """Remove the reward role from everyone and clear all settings"""
+        await ctx.send("⚠️ This removes the reward role from everyone and clears the settings. "
+                       "Reply `yes` within 15 seconds.")
+
         def check(m):
-            return m.author == ctx.author and m.content.lower() == 'yes' and m.channel == ctx.channel
-        
+            return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "yes"
+
         try:
-            await self.bot.wait_for('message', timeout=15.0, check=check)
+            await self.bot.wait_for("message", timeout=15, check=check)
         except asyncio.TimeoutError:
-            await ctx.send("❌ Reset cancelled.", ephemeral=True)
-            return
-        
-        db = Database()
-        try:
-            # Get the vanity role before reset
-            config = await self._get_guild_config(ctx.guild.id)
-            vanity_role = ctx.guild.get_role(config['role_id']) if config['role_id'] else None
-            
-            # Remove vanity role from all members
-            if vanity_role:
-                removed = 0
-                for member in ctx.guild.members:
-                    if vanity_role in member.roles:
-                        try:
-                            await member.remove_roles(vanity_role, reason="Vanity system reset")
-                            removed += 1
-                            await asyncio.sleep(0.05)  # Rate limit protection
-                        except Exception:
-                            pass
-                await ctx.send(f"📤 Removed vanity role from **{removed}** members.", ephemeral=True)
-            
-            # Delete all vanity settings
-            await db.execute(
-                "DELETE FROM guild_settings WHERE guild_id = ? AND setting LIKE 'vanity_%'",
-                (ctx.guild.id,)
-            )
-            
-            # Invalidate cache
-            await self._invalidate_cache(ctx.guild.id)
-            self._last_scan.pop(ctx.guild.id, None)
-            
-            embed = discord.Embed(
-                title="✅ Vanity System Reset",
-                description="All vanity settings have been reset to defaults.",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+            return await ctx.send("❌ Reset cancelled.")
 
-    @vanity.command(name="stats")
-    async def v_stats(self, ctx: commands.Context):
-        """Show vanity system statistics"""
-        config = await self._get_guild_config(ctx.guild.id)
-        
-        if not config['code'] or not config['role_id']:
-            return await ctx.send("❌ Vanity system not fully configured.", ephemeral=True)
-        
-        role = ctx.guild.get_role(config['role_id'])
-        if not role:
-            return await ctx.send("❌ Reward role not found.", ephemeral=True)
-        
-        members_with_role = len([m for m in ctx.guild.members if not m.bot and role in m.roles])
-        
-        embed = discord.Embed(
-            title="🎭 Vanity Statistics",
-            color=Colors.PRIMARY,
-            timestamp=datetime.utcnow()
-        )
-        embed.add_field(name="Vanity Code", value=f"```\n{config['code']}\n```", inline=True)
-        embed.add_field(name="Reward Role", value=f"```\n{role.name}\n```", inline=True)
-        embed.add_field(name="Members with Role", value=f"```\n{members_with_role:,}\n```", inline=True)
-        embed.add_field(name="Server Members", value=f"```\n{len([m for m in ctx.guild.members if not m.bot]):,}\n```", inline=True)
-        embed.add_field(name="Strict Mode", value=f"```\n{'ON' if config['strict'] else 'OFF'}\n```", inline=True)
-        
-        if members_with_role > 0:
-            percentage = (members_with_role / len([m for m in ctx.guild.members if not m.bot])) * 100
-            embed.add_field(name="Percentage", value=f"```\n{percentage:.1f}%\n```", inline=True)
-        
-        last_scan = self._last_scan.get(ctx.guild.id)
-        if last_scan:
-            embed.set_footer(text=f"Last scan: {format_date(last_scan)}")
-        
-        await ctx.send(embed=embed, ephemeral=True)
+        config = await self.config(ctx.guild.id)
+        role = self.reward_role(ctx.guild, config)
+        await self.save(ctx.guild.id, "enabled", "0")  # stop events re-adding it meanwhile
+        removed = 0
+        for member in list(role.members) if role else []:
+            try:
+                await member.remove_roles(role, reason="Vanity system reset")
+                removed += 1
+                await asyncio.sleep(0.5)
+            except discord.HTTPException:
+                pass
+        await Database().execute(
+            "DELETE FROM guild_settings WHERE guild_id = ? AND setting LIKE 'vanity_%'", (ctx.guild.id,))
+        self._cache.pop(ctx.guild.id, None)
+        self._last_scan.pop(ctx.guild.id, None)
+        await self.done(ctx, "✅ Vanity reset", f"Removed the role from {removed} members.", Colors.WARNING)
 
 
-# ========== SETUP FUNCTION ==========
 async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
     await bot.add_cog(Vanity(bot))
-    print("✅ Vanity cog loaded")
