@@ -1,664 +1,336 @@
+"""XP and levels: rank cards with a rival to chase, comeback bonuses, XP events and role rewards."""
+import math
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
 import discord
 from discord.ext import commands
-from systems.database import Database
-from datetime import datetime, timedelta
-import asyncio
-from typing import Optional, Dict, Any, List, Tuple
 
-# Try to import Colors, fallback if not available
-try:
-    from config import Colors
-except ImportError:
-    class Colors:
-        PRIMARY = 0x2d8a4e
-        SUCCESS = 0x57f287
-        ERROR = 0xed4245
-        WARNING = 0xfee75c
+from cogs.moderation import DANGEROUS, Duration, bot_can_give
+from config import Colors
+
+COMEBACK_DAYS = 3
+COMEBACK_MULTIPLIER = 5
+DEFAULT_MESSAGE = "{user.mention} reached level {level}!"
+# level_config column -> value used when it has never been set
+DEFAULTS = {"xp_per_message": 15, "xp_cooldown": 60, "level_up_channel": None,
+            "level_up_message": DEFAULT_MESSAGE, "enabled": 1, "dm_on_level": 0}
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def xp_needed(level: int) -> int:
+    return 5 * level ** 2 + 50 * level + 100
+
+
+def total_xp(level: int, xp: int) -> int:
+    return sum(xp_needed(n) for n in range(1, level)) + xp
 
 
 class Leveling(commands.Cog):
-    """Advanced leveling system with XP, leaderboards, and role rewards"""
-    
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.xp_cooldowns: Dict[int, datetime] = {}
-        self._reward_cache: Dict[int, List[Tuple[int, int]]] = {}
-        self._cache_time: Dict[int, float] = {}
-        self._cache_ttl = 60  # 60 seconds cache
 
-    async def cog_load(self):
-        """Load reward cache when cog loads"""
-        await self._load_reward_cache()
-        print("✅ Leveling cog loaded")
+    # ========== STORAGE ==========
+    async def config(self, guild_id: int) -> Optional[dict]:
+        """None until the server has set leveling up."""
+        row = await self.bot.db.fetchone("SELECT * FROM level_config WHERE guild_id = ?", (guild_id,))
+        if not row:
+            return None
+        return {key: row[key] if row.get(key) is not None else default for key, default in DEFAULTS.items()}
 
-    async def _load_reward_cache(self, guild_id: Optional[int] = None):
-        """Load level rewards into cache"""
-        db = Database()
-        try:
-            if guild_id:
-                rows = await db.fetchall(
-                    "SELECT setting, value FROM guild_settings WHERE guild_id = ? AND setting LIKE 'level_reward_%'",
-                    (guild_id,)
-                )
-                self._reward_cache[guild_id] = []
-                for row in rows:
-                    level = int(row['setting'].replace("level_reward_", ""))
-                    role_id = int(row['value'])
-                    self._reward_cache[guild_id].append((level, role_id))
-                self._cache_time[guild_id] = datetime.utcnow().timestamp()
-            else:
-                rows = await db.fetchall(
-                    "SELECT guild_id, setting, value FROM guild_settings WHERE setting LIKE 'level_reward_%'"
-                )
-                self._reward_cache.clear()
-                for row in rows:
-                    gid = row['guild_id']
-                    if gid not in self._reward_cache:
-                        self._reward_cache[gid] = []
-                    level = int(row['setting'].replace("level_reward_", ""))
-                    role_id = int(row['value'])
-                    self._reward_cache[gid].append((level, role_id))
-                    self._cache_time[gid] = datetime.utcnow().timestamp()
-        finally:
-            await db.close()
+    async def save(self, guild_id: int, column: str, value):
+        if column not in DEFAULTS:
+            raise ValueError(column)
+        await self.bot.db.execute(
+            f"INSERT INTO level_config (guild_id, {column}) VALUES (?, ?) "
+            f"ON CONFLICT(guild_id) DO UPDATE SET {column} = excluded.{column}", (guild_id, value))
 
-    async def _get_rewards(self, guild_id: int) -> List[Tuple[int, int]]:
-        """Get cached level rewards for a guild"""
-        if guild_id in self._cache_time:
-            if datetime.utcnow().timestamp() - self._cache_time[guild_id] > self._cache_ttl:
-                await self._load_reward_cache(guild_id)
-        
-        return self._reward_cache.get(guild_id, [])
+    async def setting(self, guild_id: int, name: str) -> str:
+        row = await self.bot.db.fetchone(
+            "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = ?", (guild_id, name))
+        return row["value"] if row else ""
 
-    def _calculate_xp_needed(self, level: int) -> int:
-        """Calculate XP needed for next level using quadratic formula"""
-        return 5 * (level ** 2) + 50 * level + 100
+    async def save_setting(self, guild_id: int, name: str, value: str):
+        await self.bot.db.execute(
+            "INSERT INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, setting) DO UPDATE SET value = excluded.value", (guild_id, name, value))
 
-    async def _grant_rewards(self, member: discord.Member, new_level: int):
-        """Grant role rewards for reaching new level"""
-        rewards = await self._get_rewards(member.guild.id)
-        
-        granted = []
-        for level, role_id in rewards:
-            if new_level >= level:
-                role = member.guild.get_role(role_id)
-                if role and role not in member.roles:
-                    try:
-                        await member.add_roles(role, reason=f"Level {new_level} reward")
-                        granted.append(role.name)
-                    except Exception:
-                        pass
-        
-        if granted:
-            try:
-                await member.send(f"🎉 You reached level **{new_level}** and earned: {', '.join(granted)}")
-            except Exception:
-                pass
+    async def rewards(self, guild_id: int) -> list:
+        rows = await self.bot.db.fetchall(
+            "SELECT setting, value FROM guild_settings WHERE guild_id = ? AND setting LIKE 'level!_reward!_%' "
+            "ESCAPE '!'", (guild_id,))
+        return sorted((int(r["setting"].rsplit("_", 1)[1]), int(r["value"])) for r in rows)
 
-    # ========== XP HANDLER ==========
-    
+    async def ignored(self, guild_id: int) -> set:
+        return {int(i) for i in (await self.setting(guild_id, "level_ignore")).split(",") if i}
+
+    async def event(self, guild_id: int) -> tuple:
+        """(multiplier, ends_at unix time). (1, 0) when no XP event is running."""
+        value = await self.setting(guild_id, "level_event")
+        if value:
+            multiplier, ends = value.split(":")
+            if int(ends) > time.time():
+                return int(multiplier), int(ends)
+        return 1, 0
+
+    # ========== EARNING XP ==========
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        """Handle XP gain on message send"""
         if message.author.bot or not message.guild:
             return
-        
-        # Check cooldown
-        if message.author.id in self.xp_cooldowns:
-            elapsed = (datetime.utcnow() - self.xp_cooldowns[message.author.id]).total_seconds()
-            if elapsed < 5:
-                return
-        
-        db = Database()
-        try:
-            # Get level config
-            config = await db.fetchone(
-                "SELECT * FROM level_config WHERE guild_id = ?",
-                (message.guild.id,)
-            )
-            
-            if not config or not config.get('enabled', 1):
-                return
-            
-            xp_per_message = config.get('xp_per_message', 15)
-            xp_cooldown = config.get('xp_cooldown', 60)
-            level_up_channel_id = config.get('level_up_channel')
-            level_up_message_template = config.get('level_up_message', '{user.mention} reached level {level}!')
-            dm_on_level = config.get('dm_on_level', 0)
-            
-            # Check user cooldown
-            if message.author.id in self.xp_cooldowns:
-                elapsed = (datetime.utcnow() - self.xp_cooldowns[message.author.id]).total_seconds()
-                if elapsed < xp_cooldown:
-                    return
-            
-            # Get or create user stats
-            user_stats = await db.fetchone(
-                "SELECT * FROM levels WHERE user_id = ? AND guild_id = ?",
-                (message.author.id, message.guild.id)
-            )
-            
-            now = datetime.utcnow()
-            level_up_channel = message.guild.get_channel(level_up_channel_id) if level_up_channel_id else message.channel
-            
-            if user_stats:
-                # Check last XP time
-                if user_stats.get('last_xp'):
-                    last_xp = user_stats['last_xp']
-                    if isinstance(last_xp, str):
-                        last_xp = datetime.fromisoformat(last_xp)
-                    if (now - last_xp).total_seconds() < xp_cooldown:
-                        return
-                
-                current_xp = user_stats['xp']
-                current_level = user_stats['level']
-                new_xp = current_xp + xp_per_message
-                needed_xp = self._calculate_xp_needed(current_level)
-                
-                if new_xp >= needed_xp:
-                    # Level up!
-                    new_level = current_level + 1
-                    remaining_xp = new_xp - needed_xp
-                    
-                    await db.execute(
-                        "UPDATE levels SET xp = ?, level = ?, last_xp = ? WHERE user_id = ? AND guild_id = ?",
-                        (remaining_xp, new_level, now.isoformat(), message.author.id, message.guild.id)
-                    )
-                    
-                    # Format level up message
-                    level_msg = level_up_message_template.replace("{user.mention}", message.author.mention)
-                    level_msg = level_msg.replace("{user.name}", message.author.name)
-                    level_msg = level_msg.replace("{level}", str(new_level))
-                    
-                    # Send level up message
-                    try:
-                        await level_up_channel.send(f"🎉 {level_msg}")
-                    except Exception:
-                        pass
-                    
-                    # DM user if enabled
-                    if dm_on_level:
-                        try:
-                            await message.author.send(f"🎉 You reached level **{new_level}** in {message.guild.name}!")
-                        except Exception:
-                            pass
-                    
-                    # Grant role rewards
-                    await self._grant_rewards(message.author, new_level)
-                    
-                    # Check activity roles
-                    act_cog = self.bot.get_cog("Activity")
-                    if act_cog:
-                        await act_cog.check_member(message.author, "level", new_level)
-                    
-                else:
-                    # Update XP
-                    await db.execute(
-                        "UPDATE levels SET xp = ?, last_xp = ? WHERE user_id = ? AND guild_id = ?",
-                        (new_xp, now.isoformat(), message.author.id, message.guild.id)
-                    )
-            else:
-                # Create new user entry
-                await db.execute(
-                    "INSERT INTO levels (user_id, guild_id, xp, level, last_xp) VALUES (?, ?, ?, ?, ?)",
-                    (message.author.id, message.guild.id, xp_per_message, 1, now.isoformat())
-                )
-            
-            # Update cooldown
-            self.xp_cooldowns[message.author.id] = now
-            
-            # Clean old cooldown entries
-            if len(self.xp_cooldowns) > 500:
-                old_keys = []
-                for uid, timestamp in self.xp_cooldowns.items():
-                    if (now - timestamp).total_seconds() > 3600:
-                        old_keys.append(uid)
-                for uid in old_keys:
-                    del self.xp_cooldowns[uid]
-                    
-        except Exception as e:
-            print(f"Leveling error: {e}")
-        finally:
-            await db.close()
+        config = await self.config(message.guild.id)
+        if not config or not config["enabled"]:
+            return
+        ignored = await self.ignored(message.guild.id)
+        if message.channel.id in ignored or getattr(message.channel, "parent_id", None) in ignored:
+            return
 
-    # ========== RANK COMMAND ==========
-    
-    @commands.group(name="level", aliases=["lvl", "rank"], invoke_without_command=True)
-    async def level(self, ctx: commands.Context, user: discord.Member = None):
-        """Check your or someone's rank - ,,level @user"""
-        target = user or ctx.author
-        
-        db = Database()
-        try:
-            data = await db.fetchone(
-                "SELECT * FROM levels WHERE user_id = ? AND guild_id = ?",
-                (target.id, ctx.guild.id)
-            )
-            
-            if not data:
-                embed = discord.Embed(
-                    title=f"📊 {target.display_name}",
-                    description="No XP earned yet. Send messages to earn XP!",
-                    color=Colors.PRIMARY,
-                    timestamp=datetime.utcnow()
-                )
-                embed.set_thumbnail(url=target.display_avatar.url)
-                return await ctx.send(embed=embed, ephemeral=True)
-            
-            current_xp = data['xp']
-            current_level = data['level']
-            needed_xp = self._calculate_xp_needed(current_level)
-            progress = int((current_xp / needed_xp) * 100)
-            bar_length = 15
-            filled = int(bar_length * progress / 100)
-            bar = "█" * filled + "░" * (bar_length - filled)
-            
-            # Get rank position
-            rank_result = await db.fetchone(
-                "SELECT COUNT(*) + 1 as rank FROM levels WHERE guild_id = ? AND (level > ? OR (level = ? AND xp > ?))",
-                (ctx.guild.id, current_level, current_level, current_xp)
-            )
-            rank = rank_result['rank'] if rank_result else 1
-            
-            embed = discord.Embed(
-                title=f"📊 {target.display_name}'s Rank",
-                color=target.color if target.color.value != 0 else Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.set_thumbnail(url=target.display_avatar.url)
-            embed.add_field(name="📈 Level", value=f"```\n{current_level}\n```", inline=True)
-            embed.add_field(name="🏆 Rank", value=f"```\n#{rank}\n```", inline=True)
-            embed.add_field(name="✨ XP", value=f"```\n{current_xp:,} / {needed_xp:,}\n```", inline=True)
-            embed.add_field(name="📊 Progress", value=f"```\n{bar} {progress}%\n```", inline=False)
-            embed.set_footer(text=f"Next level: {needed_xp - current_xp:,} XP needed")
-            
-            await ctx.send(embed=embed)
-            
-        finally:
-            await db.close()
+        key = (message.author.id, message.guild.id)
+        row = await self.bot.db.fetchone(
+            "SELECT xp, level, last_xp FROM levels WHERE user_id = ? AND guild_id = ?", key)
+        now = utc_now()
+        last = datetime.fromisoformat(str(row["last_xp"])) if row and row["last_xp"] else None
+        if last and (now - last).total_seconds() < config["xp_cooldown"]:
+            return
 
-    # ========== LEADERBOARD COMMAND ==========
-    
+        gain = config["xp_per_message"] * (await self.event(message.guild.id))[0]
+        comeback = bool(last and now - last >= timedelta(days=COMEBACK_DAYS))
+        if comeback:
+            gain *= COMEBACK_MULTIPLIER
+        level = start = row["level"] if row else 1
+        xp = (row["xp"] if row else 0) + gain
+        while xp >= xp_needed(level):
+            xp -= xp_needed(level)
+            level += 1
+        await self.bot.db.execute(
+            "INSERT INTO levels (user_id, guild_id, xp, level, last_xp) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id, guild_id) DO UPDATE SET xp = excluded.xp, level = excluded.level, "
+            "last_xp = excluded.last_xp", (*key, xp, level, now.isoformat()))
+
+        if comeback:
+            try:
+                await message.add_reaction("👋")
+            except discord.HTTPException:
+                pass
+        if level > start:
+            await self.level_up(message, config, level)
+
+    async def level_up(self, message, config: dict, level: int):
+        member = message.author
+        text = (config["level_up_message"].replace("{user.mention}", member.mention)
+                .replace("{user.name}", member.name).replace("{level}", str(level)))
+        channel = message.guild.get_channel(config["level_up_channel"] or 0) or message.channel
+        try:
+            await channel.send(f"🎉 {text}")
+        except discord.HTTPException:
+            pass
+        granted = await self.grant(member, level)
+        if config["dm_on_level"]:
+            extra = f" You earned: {', '.join(r.name for r in granted)}." if granted else ""
+            try:
+                await member.send(f"🎉 You reached level **{level}** in {message.guild.name}!{extra}")
+            except discord.HTTPException:
+                pass
+        activity = self.bot.get_cog("Activity")
+        if activity:
+            await activity.check_member(member, "level", level)
+
+    async def grant(self, member: discord.Member, level: int) -> list:
+        roles = [member.guild.get_role(role_id) for needed, role_id in await self.rewards(member.guild.id)
+                 if level >= needed]
+        roles = [r for r in roles if bot_can_give(r) and r not in member.roles]
+        if roles:
+            try:
+                await member.add_roles(*roles, reason=f"Level {level} reward")
+            except discord.HTTPException as e:
+                print(f"Level reward failed for {member.id}: {e}")
+                return []
+        return roles
+
+    # ========== RANK ==========
+    @commands.hybrid_group(name="level", aliases=["lvl", "rank"], fallback="rank", invoke_without_command=True)
+    @commands.guild_only()
+    async def level(self, ctx, user: discord.Member = None):
+        """Your level, rank and the person you're chasing."""
+        user = user or ctx.author
+        config = await self.config(ctx.guild.id) or DEFAULTS
+        row = await self.bot.db.fetchone(
+            "SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?", (user.id, ctx.guild.id))
+        if not row:
+            hint = "" if config is not DEFAULTS else f" An admin can switch it on with `{ctx.clean_prefix}level config toggle`."
+            return await ctx.send(f"📊 {user.display_name} has no XP yet.{hint}", ephemeral=True)
+
+        level, xp = row["level"], row["xp"]
+        needed, per = xp_needed(level), config["xp_per_message"]
+        ahead = (ctx.guild.id, level, level, xp)
+        rank = 1 + await self.bot.db.fetchval(
+            "SELECT COUNT(*) FROM levels WHERE guild_id = ? AND (level > ? OR (level = ? AND xp > ?))", ahead)
+        rival = await self.bot.db.fetchone(
+            "SELECT user_id, level, xp FROM levels WHERE guild_id = ? AND (level > ? OR (level = ? AND xp > ?)) "
+            "ORDER BY level, xp LIMIT 1", ahead)
+
+        filled = min(15, 15 * xp // needed)
+        embed = discord.Embed(title=f"📊 {user.display_name}", color=Colors.PRIMARY,
+                              description=f"`{'█' * filled}{'░' * (15 - filled)}` {xp:,} / {needed:,} XP")
+        embed.set_thumbnail(url=user.display_avatar.url)
+        embed.add_field(name="Level", value=str(level))
+        embed.add_field(name="Rank", value=f"#{rank}")
+        embed.add_field(name="Next level", value=f"about {math.ceil((needed - xp) / per):,} messages")
+        if rival:
+            gap = total_xp(rival["level"], rival["xp"]) - total_xp(level, xp)
+            embed.add_field(name="🎯 Rival", inline=False,
+                            value=f"<@{rival['user_id']}> is {gap:,} XP ahead. "
+                                  f"About {gap // per + 1:,} messages to pass them.")
+        multiplier, ends = await self.event(ctx.guild.id)
+        if ends:
+            embed.add_field(name="⚡ XP event", value=f"x{multiplier}, ends <t:{ends}:R>", inline=False)
+        await ctx.send(embed=embed)
+
     @level.command(name="leaderboard", aliases=["lb", "top"])
-    async def level_leaderboard(self, ctx: commands.Context):
-        """Show server level leaderboard"""
-        db = Database()
-        try:
-            rows = await db.fetchall(
-                "SELECT user_id, level, xp FROM levels WHERE guild_id = ? ORDER BY level DESC, xp DESC LIMIT 10",
-                (ctx.guild.id,)
-            )
-            
-            if not rows:
-                return await ctx.send("📋 No one has earned XP yet. Send messages to get started!", ephemeral=True)
-            
-            embed = discord.Embed(
-                title="🏆 Level Leaderboard",
-                description=f"```\n{ctx.guild.name}\n```",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            
-            if ctx.guild.icon:
-                embed.set_thumbnail(url=ctx.guild.icon.url)
-            
-            for i, row in enumerate(rows, 1):
-                user = ctx.guild.get_member(row['user_id'])
-                name = user.display_name if user else f"Unknown User"
-                medal = ["🥇", "🥈", "🥉"][i-1] if i <= 3 else f"{i}."
-                
-                embed.add_field(
-                    name=f"{medal} {name}",
-                    value=f"```\nLevel {row['level']} • {row['xp']:,} XP\n```",
-                    inline=False
-                )
-            
-            embed.set_footer(text="Keep chatting to level up!")
-            await ctx.send(embed=embed)
-            
-        finally:
-            await db.close()
+    async def leaderboard(self, ctx):
+        """The top 10."""
+        rows = await self.bot.db.fetchall(
+            "SELECT user_id, level, xp FROM levels WHERE guild_id = ? ORDER BY level DESC, xp DESC LIMIT 10",
+            (ctx.guild.id,))
+        if not rows:
+            return await ctx.send("📋 Nobody has earned XP yet.", ephemeral=True)
+        marks = ["🥇", "🥈", "🥉"]
+        lines = [f"{marks[i] if i < 3 else f'`{i + 1}.`'} <@{r['user_id']}> · level {r['level']} · {r['xp']:,} XP"
+                 for i, r in enumerate(rows)]
+        await ctx.send(embed=discord.Embed(title="🏆 Level leaderboard", description="\n".join(lines),
+                                           color=Colors.PRIMARY))
 
-    # ========== CONFIGURATION COMMANDS ==========
-    
-    @level.group(name="config", aliases=["cfg", "settings"], invoke_without_command=True)
+    # ========== EVENTS AND IGNORED CHANNELS ==========
+    @level.command(name="event")
     @commands.has_permissions(manage_guild=True)
-    async def level_config(self, ctx: commands.Context):
-        """Leveling system configuration"""
-        embed = discord.Embed(
-            title="⚙️ Level Config Commands",
-            description="```\n,,level config xp <amount>         - XP per message (1-100)\n,,level config cooldown <seconds>  - XP cooldown (5-300)\n,,level config channel #channel    - Level up channel\n,,level config message <text>      - Level up message\n,,level config dm on/off           - DM on level up\n,,level config toggle              - Enable/disable\n,,level config show                - Show config\n\n,,level set @user <lvl> [xp]      - Set user level\n,,level reset @user               - Reset user\n\n,,level reward add <lvl> @role    - Add level reward\n,,level reward remove <lvl>       - Remove level reward\n,,level reward list               - List rewards\n```",
-            color=Colors.PRIMARY
-        )
-        embed.add_field(
-            name="Placeholders",
-            value="`{user.mention}`, `{user.name}`, `{level}`",
-            inline=False
-        )
-        await ctx.send(embed=embed, ephemeral=True)
+    async def xp_event(self, ctx, multiplier: commands.Range[int, 1, 5], duration: Duration = 3600):
+        """Multiply everyone's XP for a while. Use 1 to stop it."""
+        ends = int(time.time()) + duration
+        await self.save_setting(ctx.guild.id, "level_event", f"{multiplier}:{ends}" if multiplier > 1 else "")
+        await ctx.send(f"⚡ **x{multiplier} XP** until <t:{ends}:f>!" if multiplier > 1 else "✅ XP event stopped.")
 
-    @level_config.command(name="xp")
-    async def cfg_xp(self, ctx: commands.Context, amount: int):
-        """Set XP per message"""
-        if amount < 1 or amount > 100:
-            return await ctx.send("❌ XP per message must be between 1 and 100.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, xp_per_message) VALUES (?, ?)",
-                (ctx.guild.id, amount)
-            )
-            await ctx.send(f"✅ XP per message set to **{amount}**", ephemeral=True)
-        finally:
-            await db.close()
+    @level.command(name="ignore")
+    @commands.has_permissions(manage_guild=True)
+    async def ignore(self, ctx, channel: discord.TextChannel):
+        """Turn XP off (or back on) in a channel."""
+        ids = await self.ignored(ctx.guild.id) ^ {channel.id}
+        await self.save_setting(ctx.guild.id, "level_ignore", ",".join(map(str, sorted(ids))))
+        state = "no longer give" if channel.id in ids else "give"
+        await ctx.send(f"✅ Messages in {channel.mention} now {state} XP.", ephemeral=True)
 
-    @level_config.command(name="cooldown")
-    async def cfg_cooldown(self, ctx: commands.Context, seconds: int):
-        """Set XP cooldown between messages (seconds)"""
-        if seconds < 5 or seconds > 300:
-            return await ctx.send("❌ Cooldown must be between 5 and 300 seconds.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, xp_cooldown) VALUES (?, ?)",
-                (ctx.guild.id, seconds)
-            )
-            await ctx.send(f"✅ XP cooldown set to **{seconds}** seconds", ephemeral=True)
-        finally:
-            await db.close()
-
-    @level_config.command(name="channel")
-    async def cfg_channel(self, ctx: commands.Context, channel: discord.TextChannel):
-        """Set channel for level up announcements"""
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, level_up_channel) VALUES (?, ?)",
-                (ctx.guild.id, channel.id)
-            )
-            await ctx.send(f"✅ Level up channel → {channel.mention}", ephemeral=True)
-        finally:
-            await db.close()
-
-    @level_config.command(name="message")
-    async def cfg_message(self, ctx: commands.Context, *, message: str):
-        """Set custom level up message"""
-        if len(message) > 200:
-            return await ctx.send("❌ Message too long. Max 200 characters.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, level_up_message) VALUES (?, ?)",
-                (ctx.guild.id, message)
-            )
-            embed = discord.Embed(
-                title="✅ Level Up Message Set",
-                description=f"Preview: {message.replace('{user.mention}', ctx.author.mention).replace('{user.name}', ctx.author.name).replace('{level}', '5')}",
-                color=Colors.SUCCESS
-            )
-            embed.set_footer(text="Placeholders: {user.mention}, {user.name}, {level}")
-            await ctx.send(embed=embed, ephemeral=True)
-        finally:
-            await db.close()
-
-    @level_config.command(name="dm")
-    async def cfg_dm(self, ctx: commands.Context, setting: str):
-        """Toggle DM on level up"""
-        if setting.lower() not in ("on", "off"):
-            return await ctx.send("❌ Use `on` or `off`", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, dm_on_level) VALUES (?, ?)",
-                (ctx.guild.id, 1 if setting.lower() == "on" else 0)
-            )
-            await ctx.send(f"✅ DM on level up: **{setting.upper()}**", ephemeral=True)
-        finally:
-            await db.close()
+    # ========== SETTINGS ==========
+    @level.group(name="config", aliases=["cfg", "settings"], fallback="show", invoke_without_command=True)
+    @commands.has_permissions(manage_guild=True)
+    async def level_config(self, ctx):
+        """Show the leveling settings."""
+        config = await self.config(ctx.guild.id)
+        if not config:
+            return await ctx.send(f"📋 Leveling is off. Turn it on with `{ctx.clean_prefix}level config toggle`.",
+                                  ephemeral=True)
+        channel = f"<#{config['level_up_channel']}>" if config["level_up_channel"] else "same channel"
+        await ctx.send(
+            f"**Leveling:** {'on' if config['enabled'] else 'off'}\n"
+            f"**XP per message:** {config['xp_per_message']}\n**Cooldown:** {config['xp_cooldown']}s\n"
+            f"**Announce in:** {channel}\n**DM on level up:** {'on' if config['dm_on_level'] else 'off'}\n"
+            f"**Message:** {config['level_up_message']}", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
     @level_config.command(name="toggle")
-    async def cfg_toggle(self, ctx: commands.Context):
-        """Enable or disable the leveling system"""
-        db = Database()
-        try:
-            config = await db.fetchone(
-                "SELECT enabled FROM level_config WHERE guild_id = ?",
-                (ctx.guild.id,)
-            )
-            new_state = 0 if (config and config.get('enabled')) else 1
-            await db.execute(
-                "INSERT OR REPLACE INTO level_config (guild_id, enabled) VALUES (?, ?)",
-                (ctx.guild.id, new_state)
-            )
-            await ctx.send(f"✅ Leveling system: **{'ON' if new_state else 'OFF'}**", ephemeral=True)
-        finally:
-            await db.close()
+    async def cfg_toggle(self, ctx):
+        """Turn leveling on or off."""
+        config = await self.config(ctx.guild.id)
+        state = 0 if config and config["enabled"] else 1
+        await self.save(ctx.guild.id, "enabled", state)
+        await ctx.send(f"✅ Leveling is **{'on' if state else 'off'}**.", ephemeral=True)
 
-    @level_config.command(name="show")
-    async def cfg_show(self, ctx: commands.Context):
-        """Show current leveling configuration"""
-        db = Database()
-        try:
-            config = await db.fetchone(
-                "SELECT * FROM level_config WHERE guild_id = ?",
-                (ctx.guild.id,)
-            )
-            
-            if not config:
-                return await ctx.send("📋 No leveling configuration found. Using defaults.", ephemeral=True)
-            
-            channel = ctx.guild.get_channel(config.get('level_up_channel')) if config.get('level_up_channel') else None
-            
-            embed = discord.Embed(
-                title="⚙️ Level Configuration",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Status", value=f"```\n{'ON' if config.get('enabled', 1) else 'OFF'}\n```", inline=True)
-            embed.add_field(name="XP per Message", value=f"```\n{config.get('xp_per_message', 15)}\n```", inline=True)
-            embed.add_field(name="Cooldown", value=f"```\n{config.get('xp_cooldown', 60)}s\n```", inline=True)
-            embed.add_field(name="Level Up Channel", value=f"```\n{channel.mention if channel else 'Same channel'}\n```", inline=True)
-            embed.add_field(name="DM on Level Up", value=f"```\n{'ON' if config.get('dm_on_level', 0) else 'OFF'}\n```", inline=True)
-            embed.add_field(name="Message", value=f"```\n{config.get('level_up_message', '{user.mention} reached level {level}!')[:100]}\n```", inline=False)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def change(self, ctx, column: str, value, done: str):
+        # A server that only changes a detail shouldn't have leveling switched on by it
+        if not await self.config(ctx.guild.id):
+            await self.save(ctx.guild.id, "enabled", 0)
+            done += f" Leveling is still off (`{ctx.clean_prefix}level config toggle`)."
+        await self.save(ctx.guild.id, column, value)
+        await ctx.send(f"✅ {done}", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    # ========== ADMIN COMMANDS ==========
-    
+    @level_config.command(name="xp")
+    async def cfg_xp(self, ctx, amount: commands.Range[int, 1, 100]):
+        """XP per message."""
+        await self.change(ctx, "xp_per_message", amount, f"XP per message: **{amount}**.")
+
+    @level_config.command(name="cooldown")
+    async def cfg_cooldown(self, ctx, seconds: commands.Range[int, 5, 300]):
+        """Seconds between XP gains."""
+        await self.change(ctx, "xp_cooldown", seconds, f"Cooldown: **{seconds}s**.")
+
+    @level_config.command(name="channel")
+    async def cfg_channel(self, ctx, channel: discord.TextChannel = None):
+        """Where to announce level ups. Leave empty for the same channel."""
+        await self.change(ctx, "level_up_channel", channel.id if channel else None,
+                          f"Level ups go to {channel.mention if channel else 'the same channel'}.")
+
+    @level_config.command(name="message")
+    async def cfg_message(self, ctx, *, message: commands.Range[str, 1, 200]):
+        """Use {user.mention}, {user.name} and {level}."""
+        await self.change(ctx, "level_up_message", message, "Level-up message saved.")
+
+    @level_config.command(name="dm")
+    async def cfg_dm(self, ctx, enabled: bool):
+        """DM members when they level up."""
+        await self.change(ctx, "dm_on_level", int(enabled), f"DM on level up: **{'on' if enabled else 'off'}**.")
+
+    # ========== ADMIN ==========
     @level.command(name="set")
     @commands.has_permissions(administrator=True)
-    async def level_set(self, ctx: commands.Context, user: discord.Member, level: int, xp: int = 0):
-        """Set a user's level and XP - ,,level set @user 10 500"""
-        if level < 1 or level > 1000:
-            return await ctx.send("❌ Level must be between 1 and 1000.", ephemeral=True)
-        if xp < 0:
-            return await ctx.send("❌ XP cannot be negative.", ephemeral=True)
-        
-        needed_xp = self._calculate_xp_needed(level)
-        if xp > needed_xp:
-            return await ctx.send(f"❌ XP cannot exceed {needed_xp} for level {level}.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO levels (user_id, guild_id, xp, level, last_xp) VALUES (?, ?, ?, ?, ?)",
-                (user.id, ctx.guild.id, xp, level, datetime.utcnow().isoformat())
-            )
-            
-            embed = discord.Embed(
-                title="✅ Level Set",
-                description=f"Set {user.mention} to Level **{level}** with **{xp}** XP",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def level_set(self, ctx, user: discord.Member, level: commands.Range[int, 1, 1000], xp: int = 0):
+        """Set someone's level."""
+        if not 0 <= xp < xp_needed(level):
+            return await ctx.send(f"❌ XP must be 0 to {xp_needed(level) - 1}.", ephemeral=True)
+        await self.bot.db.execute(
+            "INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, guild_id) DO UPDATE SET xp = excluded.xp, level = excluded.level",
+            (user.id, ctx.guild.id, xp, level))
+        await self.grant(user, level)
+        await ctx.send(f"✅ {user.display_name} is now level **{level}**.", ephemeral=True)
 
     @level.command(name="reset")
     @commands.has_permissions(administrator=True)
-    async def level_reset(self, ctx: commands.Context, user: discord.Member):
-        """Reset a user's level and XP"""
-        # Confirm reset
-        confirm_msg = await ctx.send(
-            f"⚠️ Are you sure you want to reset {user.mention}'s level and XP?\n"
-            f"Reply with `yes` within 15 seconds to confirm.",
-            ephemeral=True
-        )
-        
-        def check(m):
-            return m.author == ctx.author and m.content.lower() == 'yes' and m.channel == ctx.channel
-        
-        try:
-            await self.bot.wait_for('message', timeout=15.0, check=check)
-        except asyncio.TimeoutError:
-            await ctx.send("❌ Reset cancelled.", ephemeral=True)
-            return
-        
-        db = Database()
-        try:
-            await db.execute(
-                "DELETE FROM levels WHERE user_id = ? AND guild_id = ?",
-                (user.id, ctx.guild.id)
-            )
-            
-            embed = discord.Embed(
-                title="✅ Level Reset",
-                description=f"Reset {user.mention}'s level and XP",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def level_reset(self, ctx, user: discord.Member, confirm: str = ""):
+        """Erase someone's XP. Add the word confirm."""
+        if confirm.lower() != "confirm":
+            return await ctx.send("⚠️ This erases their XP. Run it again ending with `confirm`.", ephemeral=True)
+        await self.bot.db.execute(
+            "DELETE FROM levels WHERE user_id = ? AND guild_id = ?", (user.id, ctx.guild.id))
+        await ctx.send(f"✅ Reset {user.display_name}.", ephemeral=True)
 
-    # ========== REWARD COMMANDS ==========
-    
-    @level.group(name="reward", invoke_without_command=True)
+    # ========== REWARDS ==========
+    @level.group(name="reward", fallback="list", invoke_without_command=True)
     @commands.has_permissions(administrator=True)
-    async def level_reward(self, ctx: commands.Context):
-        """Manage level rewards"""
-        embed = discord.Embed(
-            title="🏆 Level Rewards",
-            description="```\n,,level reward add <level> @role  - Add reward\n,,level reward remove <level>       - Remove reward\n,,level reward list                  - List rewards\n```",
-            color=Colors.PRIMARY
-        )
-        embed.add_field(
-            name="How it works",
-            value="When a user reaches the specified level, they automatically receive the role.",
-            inline=False
-        )
-        await ctx.send(embed=embed, ephemeral=True)
+    async def level_reward(self, ctx):
+        """List the role rewards."""
+        rewards = await self.rewards(ctx.guild.id)
+        text = "\n".join(f"Level **{n}** → <@&{role_id}>" for n, role_id in rewards)
+        await ctx.send(text[:2000] or f"No rewards yet. Add one with `{ctx.clean_prefix}level reward add 5 @role`.",
+                       ephemeral=True)
 
     @level_reward.command(name="add")
-    async def reward_add(self, ctx: commands.Context, level: int, role: discord.Role):
-        """Add a role reward for reaching a level"""
-        if level < 1 or level > 1000:
-            return await ctx.send("❌ Level must be between 1 and 1000.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?)",
-                (ctx.guild.id, f"level_reward_{level}", str(role.id))
-            )
-            
-            # Invalidate cache
-            self._reward_cache.pop(ctx.guild.id, None)
-            self._cache_time.pop(ctx.guild.id, None)
-            
-            embed = discord.Embed(
-                title="✅ Reward Added",
-                description=f"Level **{level}** → {role.mention}",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def reward_add(self, ctx, level: commands.Range[int, 1, 1000], role: discord.Role):
+        """Give a role at a level."""
+        if not bot_can_give(role) or any(getattr(role.permissions, p) for p in DANGEROUS):
+            return await ctx.send("❌ That role has staff permissions, or I can't assign it.", ephemeral=True)
+        await self.save_setting(ctx.guild.id, f"level_reward_{level}", str(role.id))
+        await ctx.send(f"✅ Level **{level}** → {role.mention}", ephemeral=True)
 
     @level_reward.command(name="remove")
-    async def reward_remove(self, ctx: commands.Context, level: int):
-        """Remove a level reward"""
-        db = Database()
-        try:
-            # Check if reward exists
-            existing = await db.fetchone(
-                "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = ?",
-                (ctx.guild.id, f"level_reward_{level}")
-            )
-            if not existing:
-                return await ctx.send(f"❌ No reward found for level {level}.", ephemeral=True)
-            
-            await db.execute(
-                "DELETE FROM guild_settings WHERE guild_id = ? AND setting = ?",
-                (ctx.guild.id, f"level_reward_{level}")
-            )
-            
-            # Invalidate cache
-            self._reward_cache.pop(ctx.guild.id, None)
-            self._cache_time.pop(ctx.guild.id, None)
-            
-            embed = discord.Embed(
-                title="✅ Reward Removed",
-                description=f"Removed reward for Level **{level}**",
-                color=Colors.WARNING,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
-
-    @level_reward.command(name="list")
-    async def reward_list(self, ctx: commands.Context):
-        """List all level rewards"""
-        db = Database()
-        try:
-            rows = await db.fetchall(
-                "SELECT setting, value FROM guild_settings WHERE guild_id = ? AND setting LIKE 'level_reward_%' ORDER BY setting",
-                (ctx.guild.id,)
-            )
-            
-            if not rows:
-                embed = discord.Embed(
-                    title="🏆 Level Rewards",
-                    description="No level rewards configured.\nUse `,,level reward add <level> @role` to add one.",
-                    color=Colors.PRIMARY
-                )
-                return await ctx.send(embed=embed, ephemeral=True)
-            
-            embed = discord.Embed(
-                title="🏆 Level Rewards",
-                description=f"Total: **{len(rows)}** rewards",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            
-            for row in rows:
-                level = int(row['setting'].replace("level_reward_", ""))
-                role = ctx.guild.get_role(int(row['value']))
-                if role:
-                    embed.add_field(name=f"Level {level}", value=role.mention, inline=True)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def reward_remove(self, ctx, level: int):
+        """Remove the reward for a level."""
+        done = await self.bot.db.execute(
+            "DELETE FROM guild_settings WHERE guild_id = ? AND setting = ?",
+            (ctx.guild.id, f"level_reward_{level}"))
+        await ctx.send("✅ Removed." if done.rowcount else "❌ No reward at that level.", ephemeral=True)
 
 
-# ========== SETUP FUNCTION ==========
 async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
     await bot.add_cog(Leveling(bot))
-    print("✅ Leveling cog loaded")

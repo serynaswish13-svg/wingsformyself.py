@@ -459,6 +459,7 @@ CREATE TABLE IF NOT EXISTS giveaways (
     ends_at TIMESTAMP NOT NULL,
     active INTEGER DEFAULT 1,
     created_by INTEGER NOT NULL,
+    winners TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     ended_at TIMESTAMP
 );
