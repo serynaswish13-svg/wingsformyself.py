@@ -1,354 +1,237 @@
+from typing import Optional
+
 import discord
 from discord.ext import commands
-from systems.database import Database
+
 from config import Colors
-from datetime import datetime
-import random
+
+DEFAULT_MESSAGE = "{user.mention} just boosted the server! Thank you!"
+
+
+def parse_colour(text: str) -> Optional[discord.Colour]:
+    try:
+        value = int(str(text).lstrip("#"), 16)
+    except ValueError:
+        return None
+    return discord.Colour(value) if 0 <= value <= 0xFFFFFF else None
+
 
 class Booster(commands.Cog):
+    """Thank boosters, give them a role, and let each make one of their own."""
+
     def __init__(self, bot):
         self.bot = bot
 
+    async def config(self, guild_id: int) -> dict:
+        return await self.bot.db.fetchone("SELECT * FROM booster_config WHERE guild_id = ?", (guild_id,)) or {}
+
+    async def save(self, guild_id: int, column: str, value):
+        """Change one setting without touching the others. Column names come from this file."""
+        await self.bot.db.execute(
+            f"INSERT INTO booster_config (guild_id, {column}) VALUES (?, ?) "
+            f"ON CONFLICT(guild_id) DO UPDATE SET {column} = excluded.{column}", (guild_id, value))
+
+    async def own_role(self, member) -> Optional[discord.Role]:
+        rows = await self.bot.db.fetchall(
+            "SELECT role_id FROM booster_roles WHERE guild_id = ? AND owner_id = ?", (member.guild.id, member.id))
+        return next((r for r in (member.guild.get_role(row["role_id"]) for row in rows) if r), None)
+
+    # ========== EVENTS ==========
+    async def announce(self, member, config: dict, channel):
+        guild = member.guild
+        text = config.get("message") or DEFAULT_MESSAGE
+        boosts = guild.premium_subscription_count or 0
+        for key, value in {"{user.mention}": member.mention, "{user.name}": member.name, "{user}": member.mention,
+                           "{server}": guild.name, "{boostcount}": boosts}.items():
+            text = text.replace(key, str(value))
+        embed = discord.Embed(title="🍃 New booster!", description=text[:4000],
+                              colour=parse_colour(config.get("color") or "2d8a4e") or Colors.PRIMARY)
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.set_footer(text=f"Total boosts: {boosts}")
+        await channel.send(embed=embed)
+
+    async def remove_perks(self, member):
+        """Take back the booster role and delete the personal role."""
+        config = await self.config(member.guild.id)
+        shared = member.guild.get_role(config.get("booster_role_id") or 0)
+        personal = await self.own_role(member)
+        try:
+            if shared and shared in getattr(member, "roles", []) and member.guild.get_member(member.id):
+                await member.remove_roles(shared, reason="Stopped boosting")
+            if personal:
+                await personal.delete(reason="Owner stopped boosting or left")
+        except discord.HTTPException as e:
+            return print(f"Could not remove booster perks for {member.id}: {e}")
+        await self.bot.db.execute(
+            "DELETE FROM booster_roles WHERE guild_id = ? AND owner_id = ?", (member.guild.id, member.id))
+
     @commands.Cog.listener()
     async def on_member_update(self, before, after):
-        """Detect when someone boosts"""
-        if not before.guild or not after.guild:
+        if before.premium_since and not after.premium_since:
+            return await self.remove_perks(after)
+        if before.premium_since or not after.premium_since:
             return
-        
-        # Check if user started boosting
-        if not before.premium_since and after.premium_since:
-            db = Database()
-            config = await db.fetch("SELECT * FROM booster_config WHERE guild_id=?", (after.guild.id,))
-            
-            if config and config.get('enabled', 0):
-                # Get booster role
-                booster_role_id = config.get('booster_role_id')
-                if booster_role_id:
-                    role = after.guild.get_role(booster_role_id)
-                    if role and role not in after.roles:
-                        try:
-                            await after.add_roles(role, reason="Server booster")
-                        except:
-                            pass
-                
-                # Send congratulation message
-                channel = after.guild.get_channel(config.get('announce_channel'))
-                if channel:
-                    message = config.get('message') or "{user.mention} just boosted the server! Thank you!"
-                    
-                    # Parse message
-                    message = message.replace("{user}", after.mention)
-                    message = message.replace("{user.name}", after.name)
-                    message = message.replace("{server}", after.guild.name)
-                    message = message.replace("{boostcount}", str(after.guild.premium_subscription_count or 0))
-                    
-                    # Get color (gradient or solid)
-                    color_mode = config.get('color_mode', 'solid')
-                    color = config.get('color') or Colors.SUCCESS
-                    
-                    if color_mode == 'gradient':
-                        color = discord.Color.from_rgb(
-                            random.randint(35, 45),
-                            random.randint(120, 160),
-                            random.randint(35, 45)
-                        )
-                    else:
-                        try:
-                            color = int(str(color).lstrip('#'), 16)
-                        except:
-                            color = 0x2d8a4e
-                    
-                    embed = discord.Embed(
-                        title="🍃 New Booster!",
-                        description=message,
-                        color=color,
-                        timestamp=datetime.utcnow()
-                    )
-                    embed.set_thumbnail(url=after.display_avatar.url)
-                    embed.set_footer(text=f"Total boosts: {after.guild.premium_subscription_count}")
-                    
-                    await channel.send(embed=embed)
-            
-            await db.close()
+        config = await self.config(after.guild.id)
+        if not config.get("enabled"):
+            return
+        role = after.guild.get_role(config.get("booster_role_id") or 0)
+        try:
+            if role and role not in after.roles:
+                await after.add_roles(role, reason="Server booster")
+            if channel := after.guild.get_channel(config.get("announce_channel") or 0):
+                await self.announce(after, config, channel)
+        except discord.HTTPException as e:
+            print(f"Booster perks failed for {after.id}: {e}")
 
-    # ========== BOOSTER COMMANDS ==========
-    @commands.group(name="booster", aliases=["br"], invoke_without_command=True)
-    @commands.has_permissions(administrator=True)
+    @commands.Cog.listener()
+    async def on_member_remove(self, member):
+        if member.premium_since:
+            await self.remove_perks(member)
+
+    # ========== ADMIN COMMANDS ==========
+    @commands.hybrid_group(name="booster", aliases=["br"], fallback="status")
+    @commands.guild_only()
     async def booster(self, ctx):
-        """Booster system commands - ,,booster setup to get started"""
-        embed = discord.Embed(
-            title="🍃 Booster System",
-            description="```\n,,booster setup           - Quick setup wizard\n,,booster enable|disable   - Turn system on/off\n,,booster channel #channel - Set announcement channel\n,,booster message <text>   - Set custom message\n,,booster role @role       - Set auto-role for boosters\n,,booster test             - Test announcement\n\n,,booster create <name>    - Create custom booster role\n,,booster list             - List booster roles\n,,booster delete <id>      - Delete your booster role\n```",
-            color=0x2d8a4e
-        )
+        """Show the booster settings."""
+        config, p = await self.config(ctx.guild.id), ctx.clean_prefix
+        channel, role, base = (config.get(k) for k in ("announce_channel", "booster_role_id", "base_role_id"))
+        embed = discord.Embed(title="🍃 Boosters", color=Colors.PRIMARY, description=(
+            f"Announcements: **{'on' if config.get('enabled') else 'off'}**\n"
+            f"Channel: {f'<#{channel}>' if channel else 'not set'}\n"
+            f"Booster role: {f'<@&{role}>' if role else 'not set'}\n"
+            f"Personal roles go under: {f'<@&{base}>' if base else 'not set'}\n\n"
+            f"Admins: `{p}booster setup #channel [role]`\nBoosters: `{p}boosterc <name> [#color]`"))
         await ctx.send(embed=embed, ephemeral=True)
+
+    async def assignable(self, ctx, role: discord.Role) -> bool:
+        if role.is_default() or role.managed or role >= ctx.guild.me.top_role:
+            await ctx.send("❌ I can't give that role. Move my role above it.", ephemeral=True)
+            return False
+        if role.permissions.administrator or role.permissions.manage_guild or role.permissions.manage_roles:
+            await ctx.send("❌ Don't give staff powers to boosters.", ephemeral=True)
+            return False
+        return True
 
     @booster.command(name="setup")
-    async def br_setup(self, ctx, channel: discord.TextChannel = None, role: discord.Role = None):
-        """Quick setup wizard for booster system"""
-        db = Database()
-        
-        # Set channel
-        if channel:
-            await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, announce_channel) VALUES (?, ?)", (ctx.guild.id, channel.id))
-            await ctx.send(f"✅ Announcement channel set to {channel.mention}", ephemeral=True)
-        else:
-            await ctx.send("❌ Please specify a channel: `,,booster setup #channel`", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def setup_command(self, ctx, channel: discord.TextChannel, role: Optional[discord.Role] = None):
+        """Set the channel (and optional role) and switch it on."""
+        if role and not await self.assignable(ctx, role):
             return
-        
-        # Set role
+        await self.save(ctx.guild.id, "announce_channel", channel.id)
         if role:
-            await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, booster_role_id) VALUES (?, ?)", (ctx.guild.id, role.id))
-            await ctx.send(f"✅ Booster role set to {role.mention}", ephemeral=True)
-        
-        # Enable system
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, enabled) VALUES (?, 1)", (ctx.guild.id,))
-        
-        await db.close()
-        
-        embed = discord.Embed(
-            title="🍃 Booster System Setup Complete",
-            description=f"Announcement Channel: {channel.mention}\n" + (f"Booster Role: {role.mention}" if role else "Booster Role: Not set"),
-            color=Colors.SUCCESS
-        )
-        await ctx.send(embed=embed, ephemeral=True)
+            await self.save(ctx.guild.id, "booster_role_id", role.id)
+        await self.save(ctx.guild.id, "enabled", 1)
+        await ctx.send(f"✅ Boosts will be announced in {channel.mention}.", ephemeral=True)
 
     @booster.command(name="enable")
-    async def br_enable(self, ctx):
-        """Enable booster system"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, enabled) VALUES (?, 1)", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("🍃 Booster system enabled.", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def enable(self, ctx):
+        """Turn booster perks on."""
+        await self.save(ctx.guild.id, "enabled", 1)
+        await ctx.send("✅ On.", ephemeral=True)
 
     @booster.command(name="disable")
-    async def br_disable(self, ctx):
-        """Disable booster system"""
-        db = Database()
-        await db.execute("UPDATE booster_config SET enabled=0 WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("Booster system disabled.", ephemeral=True)
-
-    @booster.command(name="channel")
-    async def br_channel(self, ctx, channel: discord.TextChannel):
-        """Set announcement channel"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, announce_channel) VALUES (?, ?)", (ctx.guild.id, channel.id))
-        await db.close()
-        await ctx.send(f"Announcement channel set to {channel.mention}", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def disable(self, ctx):
+        """Turn booster perks off."""
+        await self.save(ctx.guild.id, "enabled", 0)
+        await ctx.send("✅ Off.", ephemeral=True)
 
     @booster.command(name="message")
-    async def br_message(self, ctx, *, message: str):
-        """Set congratulation message"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, message) VALUES (?, ?)", (ctx.guild.id, message))
-        await db.close()
-        await ctx.send("Message set. Placeholders: `{user}` `{user.name}` `{server}` `{boostcount}`", ephemeral=True)
-
-    @booster.command(name="role")
-    async def br_role(self, ctx, role: discord.Role):
-        """Set auto-role for boosters"""
-        if role.position >= ctx.guild.me.top_role.position:
-            return await ctx.send(f"My role is not high enough to assign {role.name}.", ephemeral=True)
-        
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, booster_role_id) VALUES (?, ?)", (ctx.guild.id, role.id))
-        await db.close()
-        await ctx.send(f"Booster role set to {role.mention}", ephemeral=True)
-
-    @booster.command(name="baserole")
-    async def br_baserole(self, ctx, role: discord.Role):
-        """Set base role (all booster roles go under this)"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, base_role_id) VALUES (?, ?)", (ctx.guild.id, role.id))
-        await db.close()
-        await ctx.send(f"Base role set to {role.mention}", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def message(self, ctx, *, text: str):
+        """Set the message: {user.mention} {user.name} {server} {boostcount}."""
+        await self.save(ctx.guild.id, "message", text[:1500])
+        await ctx.send("✅ Saved.", ephemeral=True)
 
     @booster.command(name="color")
-    async def br_color(self, ctx, hex_color: str):
-        """Set solid color for embeds"""
-        try:
-            color = int(hex_color.lstrip('#'), 16)
-            db = Database()
-            await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, color_mode, color) VALUES (?, 'solid', ?)", (ctx.guild.id, hex_color))
-            await db.close()
-            await ctx.send(f"Color set to `{hex_color}`", ephemeral=True)
-        except:
-            await ctx.send("Invalid hex color. Use `#RRGGBB`", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def color(self, ctx, value: str):
+        """Set the announcement color, like #2d8a4e."""
+        if parse_colour(value) is None:
+            return await ctx.send("❌ Colors look like `#2d8a4e`.", ephemeral=True)
+        await self.save(ctx.guild.id, "color", value.lstrip("#"))
+        await ctx.send("✅ Saved.", ephemeral=True)
 
-    @booster.command(name="gradient")
-    async def br_gradient(self, ctx):
-        """Use gradient colors"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, color_mode) VALUES (?, 'gradient')", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("Gradient mode enabled. Colors will vary!", ephemeral=True)
+    @booster.command(name="role")
+    @commands.has_permissions(administrator=True)
+    async def role(self, ctx, role: discord.Role):
+        """The role every booster gets."""
+        if await self.assignable(ctx, role):
+            await self.save(ctx.guild.id, "booster_role_id", role.id)
+            await ctx.send(f"✅ Boosters will get {role.name}.", ephemeral=True)
 
-    @booster.command(name="solid")
-    async def br_solid(self, ctx):
-        """Use solid colors"""
-        db = Database()
-        await db.execute("INSERT OR REPLACE INTO booster_config (guild_id, color_mode) VALUES (?, 'solid')", (ctx.guild.id,))
-        await db.close()
-        await ctx.send("Solid mode enabled. Use `,,booster color #hex` to set color.", ephemeral=True)
+    @booster.command(name="baserole")
+    @commands.has_permissions(administrator=True)
+    async def baserole(self, ctx, role: discord.Role):
+        """Personal booster roles are placed under this role."""
+        await self.save(ctx.guild.id, "base_role_id", role.id)
+        await ctx.send(f"✅ Personal roles will go under {role.name}.", ephemeral=True)
 
     @booster.command(name="test")
-    async def br_test(self, ctx):
-        """Test boost announcement"""
-        db = Database()
-        config = await db.fetch("SELECT * FROM booster_config WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not config or not config.get('announce_channel'):
-            return await ctx.send("Announcement channel not set.", ephemeral=True)
-        
-        channel = ctx.guild.get_channel(config['announce_channel'])
-        if not channel:
-            return await ctx.send("Channel not found.", ephemeral=True)
-        
-        message = config.get('message') or "{user.mention} just boosted the server! Thank you!"
-        message = message.replace("{user}", ctx.author.mention)
-        message = message.replace("{user.name}", ctx.author.name)
-        message = message.replace("{server}", ctx.guild.name)
-        message = message.replace("{boostcount}", str(ctx.guild.premium_subscription_count or 0))
-        
-        color_mode = config.get('color_mode', 'solid')
-        if color_mode == 'gradient':
-            color = discord.Color.from_rgb(
-                random.randint(35, 45),
-                random.randint(120, 160),
-                random.randint(35, 45)
-            )
-        else:
-            color_hex = config.get('color') or "2d8a4e"
-            try:
-                color = int(color_hex.lstrip('#'), 16)
-            except:
-                color = 0x2d8a4e
-        
-        embed = discord.Embed(
-            title="🍃 New Booster!",
-            description=message,
-            color=color,
-            timestamp=datetime.utcnow()
-        )
-        embed.set_thumbnail(url=ctx.author.display_avatar.url)
-        embed.set_footer(text=f"Total boosts: {ctx.guild.premium_subscription_count or 0}")
-        
-        await channel.send(embed=embed)
-        await ctx.send("Test announcement sent!", ephemeral=True)
+    @commands.has_permissions(administrator=True)
+    async def test(self, ctx):
+        """Preview the announcement here."""
+        await self.announce(ctx.author, await self.config(ctx.guild.id), ctx.channel)
+        if ctx.interaction:
+            await ctx.send("✅ Sent.", ephemeral=True)
 
-    @booster.command(name="status")
-    async def br_status(self, ctx):
-        """Show booster system status"""
-        db = Database()
-        config = await db.fetch("SELECT * FROM booster_config WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not config:
-            return await ctx.send("Booster system not configured. Use `,,booster setup`", ephemeral=True)
-        
-        channel = ctx.guild.get_channel(config.get('announce_channel')) if config.get('announce_channel') else None
-        role = ctx.guild.get_role(config.get('booster_role_id')) if config.get('booster_role_id') else None
-        base_role = ctx.guild.get_role(config.get('base_role_id')) if config.get('base_role_id') else None
-        
-        embed = discord.Embed(title="🍃 Booster System Status", color=0x2d8a4e)
-        embed.add_field(name="Enabled", value="✅ Yes" if config.get('enabled') else "❌ No", inline=True)
-        embed.add_field(name="Announcement Channel", value=channel.mention if channel else "Not set", inline=True)
-        embed.add_field(name="Booster Role", value=role.mention if role else "Not set", inline=True)
-        embed.add_field(name="Base Role", value=base_role.mention if base_role else "Not set", inline=True)
-        embed.add_field(name="Color Mode", value=config.get('color_mode', 'solid').title(), inline=True)
-        embed.add_field(name="Custom Color", value=config.get('color', 'Not set'), inline=True)
-        
-        await ctx.send(embed=embed, ephemeral=True)
-
-    # ========== BOOSTER ROLE CREATION (Only for boosters) ==========
-    @commands.command(name="boosterc", aliases=["brc", "boostcreate"])
-    async def br_create(self, ctx, name: str, color: str = None):
-        """Create a custom booster role (Only boosters can use)"""
-        # Check if user is booster
+    # ========== PERSONAL ROLES ==========
+    @commands.hybrid_command(name="boosterc", aliases=["brc", "boostcreate"])
+    @commands.guild_only()
+    @commands.bot_has_permissions(manage_roles=True)
+    async def create(self, ctx, *, name: str):
+        """Make or update your own role (boosters only). End with a #color."""
         if not ctx.author.premium_since:
-            return await ctx.send("❌ Only server boosters can create roles.", ephemeral=True)
-        
-        db = Database()
-        config = await db.fetch("SELECT base_role_id FROM booster_config WHERE guild_id=?", (ctx.guild.id,))
-        
-        # Create role
-        try:
-            if color:
-                color_int = int(color.lstrip('#'), 16)
-                role = await ctx.guild.create_role(
-                    name=name,
-                    color=discord.Color(color_int),
-                    reason=f"Created by booster {ctx.author}"
-                )
-            else:
-                role = await ctx.guild.create_role(
-                    name=name,
-                    color=discord.Color.green(),
-                    reason=f"Created by booster {ctx.author}"
-                )
-            
-            # Position under base role if set
-            if config and config.get('base_role_id'):
-                base_role = ctx.guild.get_role(config['base_role_id'])
-                if base_role:
-                    await role.edit(position=base_role.position - 1)
-            
-            # Store in database
-            await db.execute("""
-                INSERT INTO booster_roles (guild_id, role_id, owner_id, role_name, created_at)
-                VALUES (?, ?, ?, ?, ?)
-            """, (ctx.guild.id, role.id, ctx.author.id, name, datetime.utcnow().isoformat()))
-            
-            await db.close()
-            await ctx.send(f"✅ Role `{name}` created! Use `,,booster delete {role.id}` to delete.", ephemeral=True)
-            
-        except Exception as e:
-            await db.close()
-            await ctx.send(f"Error: {e}", ephemeral=True)
+            return await ctx.send("❌ Only server boosters can do this.", ephemeral=True)
+        colour = None
+        head, _, last = name.rpartition(" ")
+        if head and last.startswith("#"):
+            colour = parse_colour(last)
+            if colour is None:
+                return await ctx.send("❌ Colors look like `#2d8a4e`.", ephemeral=True)
+            name = head
+        name = name[:100]
+        role = await self.own_role(ctx.author)
+        changes = {"name": name, **({"colour": colour} if colour else {})}
+        if role:
+            await role.edit(**changes, reason=f"Updated by booster {ctx.author}")
+        else:
+            role = await ctx.guild.create_role(permissions=discord.Permissions.none(),
+                                               reason=f"Personal role for {ctx.author}", **changes)
+            await self.bot.db.execute(
+                "INSERT INTO booster_roles (guild_id, role_id, owner_id, role_name) VALUES (?, ?, ?, ?)",
+                (ctx.guild.id, role.id, ctx.author.id, name))
+            base = ctx.guild.get_role((await self.config(ctx.guild.id)).get("base_role_id") or 0)
+            if base and 1 < base.position <= ctx.guild.me.top_role.position:
+                await role.edit(position=base.position - 1)
+        if role not in ctx.author.roles:
+            await ctx.author.add_roles(role, reason="Personal booster role")
+        await ctx.send(f"✅ Your role is **{discord.utils.escape_markdown(name)}**.", ephemeral=True)
 
-    @commands.command(name="boosterlist", aliases=["brl", "boostlist"])
-    async def br_list(self, ctx):
-        """List all booster-created roles"""
-        db = Database()
-        roles = await db.fetchall("SELECT * FROM booster_roles WHERE guild_id=?", (ctx.guild.id,))
-        await db.close()
-        
-        if not roles:
-            return await ctx.send("No booster-created roles.", ephemeral=True)
-        
-        embed = discord.Embed(title="🍃 Booster Roles", color=0x2d8a4e)
-        for r in roles:
-            role = ctx.guild.get_role(r['role_id'])
-            owner = ctx.guild.get_member(r['owner_id'])
-            if role:
-                embed.add_field(
-                    name=role.name,
-                    value=f"Owner: {owner.mention if owner else 'Unknown'}\nCreated: {r['created_at'][:10]}",
-                    inline=False
-                )
-        await ctx.send(embed=embed, ephemeral=True)
+    @commands.hybrid_command(name="boosterlist", aliases=["brl", "boostlist"])
+    @commands.guild_only()
+    async def list_roles(self, ctx):
+        """List personal booster roles."""
+        rows = await self.bot.db.fetchall(
+            "SELECT role_id, owner_id FROM booster_roles WHERE guild_id = ?", (ctx.guild.id,))
+        lines = [f"<@&{r['role_id']}> — <@{r['owner_id']}>" for r in rows if ctx.guild.get_role(r["role_id"])]
+        await ctx.send(("\n".join(lines) or "No personal booster roles.")[:2000], ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-    @commands.command(name="boosterd", aliases=["brd", "boostdelete"])
-    async def br_delete(self, ctx, role_id: int):
-        """Delete your booster role"""
-        role = ctx.guild.get_role(role_id)
-        if not role:
-            return await ctx.send("Role not found.", ephemeral=True)
-        
-        db = Database()
-        role_data = await db.fetch("SELECT owner_id FROM booster_roles WHERE role_id=? AND guild_id=?", (role_id, ctx.guild.id))
-        
-        if not role_data or (role_data['owner_id'] != ctx.author.id and not ctx.author.guild_permissions.administrator):
-            await db.close()
-            return await ctx.send("You don't own this role.", ephemeral=True)
-        
-        await role.delete()
-        await db.execute("DELETE FROM booster_roles WHERE role_id=?", (role_id,))
-        await db.close()
-        
-        await ctx.send(f"✅ Role `{role.name}` deleted.", ephemeral=True)
+    @commands.hybrid_command(name="boosterd", aliases=["brd", "boostdelete"])
+    @commands.guild_only()
+    async def delete(self, ctx, role: Optional[discord.Role] = None):
+        """Delete your personal role (admins can name any)."""
+        role = role or await self.own_role(ctx.author)
+        row = role and await self.bot.db.fetchone(
+            "SELECT owner_id FROM booster_roles WHERE role_id = ? AND guild_id = ?", (role.id, ctx.guild.id))
+        if not row or (row["owner_id"] != ctx.author.id and not ctx.author.guild_permissions.administrator):
+            return await ctx.send("❌ That isn't your booster role.", ephemeral=True)
+        await role.delete(reason=f"Deleted by {ctx.author}")
+        await self.bot.db.execute("DELETE FROM booster_roles WHERE role_id = ?", (role.id,))
+        await ctx.send("✅ Deleted.", ephemeral=True)
 
 
 async def setup(bot):
