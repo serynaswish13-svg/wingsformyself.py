@@ -1,943 +1,500 @@
+"""Application forms: answered in DMs, reviewed with buttons, with roles and cooldowns."""
+import asyncio
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
 import discord
 from discord.ext import commands
-from discord.ui import View, Button, Modal, TextInput
-from systems.database import Database
-from datetime import datetime
-import json
-import asyncio
-from typing import Optional, Dict, Any, List
 
-# Try to import Colors, fallback if not available
-try:
-    from config import Colors
-except ImportError:
-    class Colors:
-        PRIMARY = 0x2d8a4e
-        SUCCESS = 0x57f287
-        ERROR = 0xed4245
-        WARNING = 0xfee75c
+from cogs.moderation import DANGEROUS, Duration, bot_can_give
+from config import Colors
+
+MAX_QUESTIONS = 20
+ANSWER_TIMEOUT = 600
+TYPES = ("short", "long", "yes_no", "multiple_choice")
+STYLES = {"green": discord.ButtonStyle.green, "blue": discord.ButtonStyle.blurple,
+          "red": discord.ButtonStyle.red, "gray": discord.ButtonStyle.secondary}
 
 
-class FormStartView(discord.ui.View):
-    """Persistent view for form application buttons"""
-    
-    def __init__(self, bot: commands.Bot, form_id: int, form_name: str, button_label: str = "Apply", button_color: str = "green"):
-        super().__init__(timeout=None)
-        self.bot = bot
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def safe_role(role: Optional[discord.Role]) -> bool:
+    """A role a form may hand out: assignable and without staff powers."""
+    return bot_can_give(role) and not any(getattr(role.permissions, p) for p in DANGEROUS)
+
+
+class ApplyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"form_(?P<id>\d+)"):
+    """Same custom_id as before, so buttons already posted keep working."""
+
+    def __init__(self, form_id: int, label: str = "Apply", color: str = "green"):
+        super().__init__(discord.ui.Button(label=label[:80], style=STYLES.get(color, discord.ButtonStyle.green),
+                                           custom_id=f"form_{form_id}"))
         self.form_id = form_id
-        self.form_name = form_name
-        
-        color_map = {
-            "green": discord.ButtonStyle.green,
-            "blue": discord.ButtonStyle.blurple,
-            "red": discord.ButtonStyle.red,
-            "gray": discord.ButtonStyle.secondary
-        }
-        
-        self.apply_button = discord.ui.Button(
-            label=button_label[:80],
-            style=color_map.get(button_color, discord.ButtonStyle.green),
-            custom_id=f"form_{form_id}"
-        )
-        self.apply_button.callback = self.apply_callback
-        self.add_item(self.apply_button)
 
-    async def apply_callback(self, interaction: discord.Interaction):
-        """Handle form application button click"""
-        await interaction.response.defer(ephemeral=True)
-        
-        db = Database()
-        try:
-            # Check if form is open
-            form = await db.fetchone(
-                "SELECT * FROM forms WHERE id = ? AND is_open = 1",
-                (self.form_id,)
-            )
-            if not form:
-                return await interaction.followup.send("❌ This form is currently closed.", ephemeral=True)
-            
-            # Get questions
-            questions = await db.fetchall(
-                "SELECT * FROM form_questions WHERE form_id = ? ORDER BY position",
-                (self.form_id,)
-            )
-            
-            if not questions:
-                return await interaction.followup.send("❌ This form has no questions configured.", ephemeral=True)
-            
-        finally:
-            await db.close()
-        
-        # Check if user has DMs enabled
-        try:
-            dm = await interaction.user.create_dm()
-            await dm.send(f"📝 **{self.form_name}**\n```\nAnswer each question. Type 'cancel' to stop at any time.\n```")
-        except discord.Forbidden:
-            return await interaction.followup.send("❌ Please enable DMs to fill out this form.", ephemeral=True)
-        
-        await interaction.followup.send("✅ Check your DMs to complete the form.", ephemeral=True)
-        
-        # Collect responses
-        responses: Dict[str, str] = {}
-        skipped = 0
-        
-        for q in questions:
-            question_id = q['id']
-            question_text = q['question_text']
-            question_type = q['question_type']
-            options = q.get('options')
-            
-            # Build question embed
-            embed = discord.Embed(
-                title=f"📋 Question {q['position']}",
-                description=question_text,
-                color=Colors.PRIMARY
-            )
-            
-            if question_type == "short":
-                embed.set_footer(text="Max 256 characters")
-            elif question_type == "long":
-                embed.set_footer(text="Max 1024 characters")
-            elif question_type == "yes_no":
-                embed.set_footer(text="Reply with 'yes' or 'no'")
-            elif question_type == "multiple_choice" and options:
-                opts = [o.strip() for o in options.split(',')]
-                embed.add_field(
-                    name="Options",
-                    value="\n".join(f"{i+1}. {o}" for i, o in enumerate(opts)),
-                    inline=False
-                )
-                embed.set_footer(text="Type the number of your choice")
-            
-            await dm.send(embed=embed)
-            
-            try:
-                msg = await self.bot.wait_for(
-                    'message',
-                    timeout=300.0,
-                    check=lambda m: m.author == interaction.user and m.channel == dm
-                )
-                
-                if msg.content.lower() == "cancel":
-                    await dm.send("❌ Form cancelled.")
-                    return
-                
-                # Process based on question type
-                if question_type == "yes_no":
-                    content_lower = msg.content.lower()
-                    if content_lower in ("yes", "y"):
-                        responses[question_text] = "Yes"
-                    elif content_lower in ("no", "n"):
-                        responses[question_text] = "No"
-                    else:
-                        responses[question_text] = "N/A"
-                        
-                elif question_type == "multiple_choice" and options:
-                    opts = [o.strip() for o in options.split(',')]
-                    try:
-                        idx = int(msg.content) - 1
-                        if 0 <= idx < len(opts):
-                            responses[question_text] = opts[idx]
-                        else:
-                            responses[question_text] = "Invalid selection"
-                    except ValueError:
-                        responses[question_text] = "Invalid input"
-                        
-                elif question_type == "long":
-                    responses[question_text] = msg.content[:1024]
-                else:  # short
-                    responses[question_text] = msg.content[:256]
-                    
-            except asyncio.TimeoutError:
-                await dm.send("⏰ Timed out. Skipping this question.")
-                responses[question_text] = "[No response - timed out]"
-                skipped += 1
-        
-        # Show confirmation embed
-        confirm_embed = discord.Embed(
-            title="📝 Confirm Submission",
-            description="Review your answers below:",
-            color=Colors.PRIMARY
-        )
-        for q_text, answer in list(responses.items())[:10]:
-            confirm_embed.add_field(
-                name=q_text[:50],
-                value=answer[:100] or "No answer",
-                inline=False
-            )
-        if len(responses) > 10:
-            confirm_embed.set_footer(text=f"+ {len(responses) - 10} more questions")
-        
-        confirm_embed.add_field(name="\u200b", value="Type **submit** to send or **cancel** to discard", inline=False)
-        await dm.send(embed=confirm_embed)
-        
-        try:
-            final = await self.bot.wait_for(
-                'message',
-                timeout=120.0,
-                check=lambda m: m.author == interaction.user and m.channel == dm
-            )
-            if final.content.lower() != "submit":
-                await dm.send("❌ Form discarded.")
-                return
-        except asyncio.TimeoutError:
-            await dm.send("⏰ Timed out. Form not submitted.")
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]), item.label or "Apply")
+
+    async def callback(self, interaction: discord.Interaction):
+        cog = interaction.client.get_cog("Forms")
+        if cog:
+            await cog.apply(interaction, self.form_id)
+
+
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"formreview:(?P<action>approved|denied):(?P<id>\d+)"):
+    def __init__(self, action: str, response_id: int):
+        super().__init__(discord.ui.Button(
+            label="Approve" if action == "approved" else "Deny", custom_id=f"formreview:{action}:{response_id}",
+            style=discord.ButtonStyle.success if action == "approved" else discord.ButtonStyle.danger))
+        self.action, self.response_id = action, response_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["action"], int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        cog = interaction.client.get_cog("Forms")
+        if not cog:
             return
-        
-        # Save to database
-        db = Database()
-        try:
-            await db.execute(
-                "INSERT INTO form_responses (form_id, user_id, responses_json) VALUES (?, ?, ?)",
-                (self.form_id, interaction.user.id, json.dumps(responses))
-            )
-            
-            # Get form details for logging
-            form = await db.fetchone(
-                "SELECT name, log_channel_id FROM forms WHERE id = ?",
-                (self.form_id,)
-            )
-            
-            # Send to log channel if configured
-            if form and form.get('log_channel_id'):
-                log_channel = interaction.guild.get_channel(form['log_channel_id'])
-                if log_channel:
-                    log_embed = discord.Embed(
-                        title=f"📝 New Form Submission: {form['name']}",
-                        description=f"Submitted by {interaction.user.mention}",
-                        color=Colors.PRIMARY,
-                        timestamp=datetime.utcnow()
-                    )
-                    for q_text, answer in list(responses.items())[:5]:
-                        log_embed.add_field(
-                            name=q_text[:50],
-                            value=answer[:200] or "No answer",
-                            inline=False
-                        )
-                    if len(responses) > 5:
-                        log_embed.set_footer(text=f"+ {len(responses) - 5} more questions")
-                    
-                    # Add approve/deny buttons to log message
-                    view = FormResponseView(self.bot, await db.fetchone("SELECT id FROM form_responses ORDER BY id DESC LIMIT 1"))
-                    await log_channel.send(embed=log_embed, view=view)
-            
-            await dm.send("✅ Form submitted successfully! Thank you.")
-            
-        except Exception as e:
-            await dm.send(f"❌ Error submitting form: {e}")
-            print(f"Form submission error: {e}")
-        finally:
-            await db.close()
-
-
-class FormResponseView(View):
-    """View for approving/denying form responses from log channel"""
-    
-    def __init__(self, bot: commands.Bot, response_row):
-        super().__init__(timeout=604800)  # 7 days timeout
-        self.bot = bot
-        self.response_id = response_row['id'] if response_row else None
-    
-    @discord.ui.button(label="✅ Approve", style=discord.ButtonStyle.success, custom_id="form_approve")
-    async def approve_button(self, interaction: discord.Interaction, button: Button):
         if not interaction.permissions.manage_messages:
-            return await interaction.response.send_message("❌ You need `Manage Messages` permission to approve responses.", ephemeral=True)
-        
-        db = Database()
-        try:
-            # Get response details
-            response = await db.fetchone(
-                "SELECT user_id, form_id FROM form_responses WHERE id = ?",
-                (self.response_id,)
-            )
-            
-            if not response:
-                return await interaction.response.send_message("❌ Response not found.", ephemeral=True)
-            
-            # Update status
-            await db.execute(
-                "UPDATE form_responses SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
-                (interaction.user.id, datetime.utcnow().isoformat(), self.response_id)
-            )
-            
-            # DM the user
-            user = self.bot.get_user(response['user_id'])
-            if user:
-                try:
-                    form = await db.fetchone("SELECT name FROM forms WHERE id = ?", (response['form_id'],))
-                    form_name = form['name'] if form else "Your form"
-                    await user.send(f"✅ Your application for **{form_name}** has been **approved**!")
-                except:
-                    pass
-            
-            await interaction.response.edit_message(content="✅ Response approved!", view=None)
-            
-        finally:
-            await db.close()
-    
-    @discord.ui.button(label="❌ Deny", style=discord.ButtonStyle.danger, custom_id="form_deny")
-    async def deny_button(self, interaction: discord.Interaction, button: Button):
-        if not interaction.permissions.manage_messages:
-            return await interaction.response.send_message("❌ You need `Manage Messages` permission to deny responses.", ephemeral=True)
-        
-        # Show modal for reason
-        modal = FormDenyModal(self.bot, self.response_id)
-        await interaction.response.send_modal(modal)
+            return await interaction.response.send_message("❌ You need Manage Messages.", ephemeral=True)
+        if self.action == "denied":
+            return await interaction.response.send_modal(DenyModal(cog, self.response_id))
+        await interaction.response.defer()
+        result = await cog.review(interaction.guild, self.response_id, self.action, interaction.user, "")
+        await cog.close_card(interaction, result)
 
 
-class FormDenyModal(Modal, title="Deny Form Response"):
-    reason = TextInput(label="Reason", style=discord.TextStyle.paragraph, placeholder="Explain why this response was denied...", required=True, max_length=500)
-    
-    def __init__(self, bot: commands.Bot, response_id: int):
+class DenyModal(discord.ui.Modal, title="Deny application"):
+    reason = discord.ui.TextInput(label="Reason", style=discord.TextStyle.paragraph, max_length=500)
+
+    def __init__(self, cog, response_id: int):
         super().__init__()
-        self.bot = bot
-        self.response_id = response_id
-    
+        self.cog, self.response_id = cog, response_id
+
     async def on_submit(self, interaction: discord.Interaction):
-        db = Database()
-        try:
-            # Get response details
-            response = await db.fetchone(
-                "SELECT user_id, form_id FROM form_responses WHERE id = ?",
-                (self.response_id,)
-            )
-            
-            if not response:
-                return await interaction.response.send_message("❌ Response not found.", ephemeral=True)
-            
-            # Update status
-            await db.execute(
-                "UPDATE form_responses SET status = 'denied', reviewed_by = ?, review_note = ?, reviewed_at = ? WHERE id = ?",
-                (interaction.user.id, self.reason.value, datetime.utcnow().isoformat(), self.response_id)
-            )
-            
-            # DM the user
-            user = self.bot.get_user(response['user_id'])
-            if user:
-                try:
-                    form = await db.fetchone("SELECT name FROM forms WHERE id = ?", (response['form_id'],))
-                    form_name = form['name'] if form else "Your form"
-                    await user.send(f"❌ Your application for **{form_name}** has been **denied**.\n\n**Reason:** {self.reason.value}")
-                except:
-                    pass
-            
-            await interaction.response.edit_message(content=f"❌ Response denied.\n**Reason:** {self.reason.value}", view=None)
-            
-        finally:
-            await db.close()
+        await interaction.response.defer()
+        result = await self.cog.review(interaction.guild, self.response_id, "denied", interaction.user,
+                                       self.reason.value)
+        await self.cog.close_card(interaction, result)
 
 
 class Forms(commands.Cog):
-    """Complete form/application system with persistent views"""
-    
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.filling: set = set()  # user ids with a form open in their DMs
 
     async def cog_load(self):
-        """Load persistent views for open forms when cog loads"""
-        await self._load_persistent_views()
-        print("✅ Forms cog loaded")
+        self.bot.add_dynamic_items(ApplyButton, ReviewButton)
+        # Older versions made a sticky for each form, which repeated the text without the button
+        await self.bot.db.execute(
+            "DELETE FROM sticky_messages WHERE id IN (SELECT sticky_id FROM forms WHERE sticky_id IS NOT NULL)")
+        await self.bot.db.execute("UPDATE forms SET sticky_id = NULL")
 
-    async def _load_persistent_views(self):
-        """Load persistent views for all open forms"""
-        db = Database()
+    async def cog_unload(self):
+        self.bot.remove_dynamic_items(ApplyButton, ReviewButton)
+
+    # ========== STORAGE ==========
+    async def questions(self, form_id: int) -> list:
+        return await self.bot.db.fetchall(
+            "SELECT * FROM form_questions WHERE form_id = ? ORDER BY position, id", (form_id,))
+
+    async def get(self, ctx, form_id: int) -> Optional[dict]:
+        """A form from this server only."""
+        form = await self.bot.db.fetchone(
+            "SELECT * FROM forms WHERE id = ? AND guild_id = ?", (form_id, ctx.guild.id))
+        if not form:
+            await ctx.send(f"❌ There's no form #{form_id} here.", ephemeral=True)
+        return form
+
+    async def update(self, form_id: int, column: str, value):
+        await self.bot.db.execute(f"UPDATE forms SET {column} = ? WHERE id = ?", (value, form_id))
+
+    async def blocked(self, form: dict, user_id: int) -> Optional[str]:
+        """Why this person can't apply right now."""
+        last = await self.bot.db.fetchone(
+            "SELECT status, submitted_at FROM form_responses WHERE form_id = ? AND user_id = ? "
+            "ORDER BY id DESC LIMIT 1", (form["id"], user_id))
+        if not last:
+            return None
+        if last["status"] == "pending":
+            return "You already have an application waiting for review."
+        if form["cooldown"]:
+            sent = datetime.fromisoformat(str(last["submitted_at"]))
+            again = sent + timedelta(seconds=form["cooldown"])
+            if again > utc_now():
+                return f"You can apply again <t:{int(again.replace(tzinfo=timezone.utc).timestamp())}:R>."
+        return None
+
+    # ========== APPLYING ==========
+    async def apply(self, interaction: discord.Interaction, form_id: int):
+        await interaction.response.defer(ephemeral=True)
+
+        async def say(text):
+            await interaction.followup.send(text, ephemeral=True)
+
+        form = await self.bot.db.fetchone(
+            "SELECT * FROM forms WHERE id = ? AND guild_id = ? AND is_open = 1", (form_id, interaction.guild.id))
+        questions = await self.questions(form_id) if form else []
+        if not questions:
+            return await say("❌ This form is closed.")
+        user = interaction.user
+        problem = "Finish the form in your DMs first." if user.id in self.filling else await self.blocked(form, user.id)
+        if problem:
+            return await say(f"❌ {problem}")
+
+        self.filling.add(user.id)
         try:
-            open_forms = await db.fetchall(
-                "SELECT id, name, button_label, button_color FROM forms WHERE is_open = 1"
-            )
-            for form in open_forms:
-                view = FormStartView(
-                    self.bot,
-                    form['id'],
-                    form['name'],
-                    form.get('button_label') or "Apply",
-                    form.get('button_color') or "green"
-                )
-                self.bot.add_view(view)
+            try:
+                dm = await user.create_dm()
+                await dm.send(f"📝 **{form['name']}** · {len(questions)} questions. Type `cancel` to stop.")
+            except discord.HTTPException:
+                return await say("❌ Turn on DMs from server members, then press the button again.")
+            await say("✅ Check your DMs.")
+            await self.interview(interaction.guild, user, dm, form, questions)
+        except discord.HTTPException as e:
+            print(f"Form {form_id} failed: {e}")
         finally:
-            await db.close()
+            self.filling.discard(user.id)
 
-    # ========== FORM COMMANDS ==========
-    
-    @commands.hybrid_group(name="form")
+    async def reply(self, user, dm) -> Optional[str]:
+        """Their next DM, or None if they cancelled or went quiet."""
+        try:
+            message = await self.bot.wait_for(
+                "message", timeout=ANSWER_TIMEOUT,
+                check=lambda m: m.author.id == user.id and m.channel.id == dm.id)
+        except asyncio.TimeoutError:
+            await dm.send("⏰ Timed out, so nothing was sent. Press the button to start again.")
+            return None
+        if message.content.strip().lower() == "cancel":
+            await dm.send("❌ Cancelled.")
+            return None
+        return message.content.strip()
+
+    async def interview(self, guild, user, dm, form: dict, questions: list):
+        answers, started = {}, time.monotonic()
+        for number, question in enumerate(questions, 1):
+            kind = question["question_type"]
+            options = [o.strip() for o in (question["options"] or "").split(",") if o.strip()]
+            text = f"**{number}/{len(questions)}** {question['question_text']}"
+            if kind == "yes_no":
+                options = ["Yes", "No"]
+            if options:
+                text += "\n" + "\n".join(f"`{i}` {o}" for i, o in enumerate(options, 1))
+            await dm.send(text[:2000])
+            while True:
+                answer = await self.reply(user, dm)
+                if answer is None:
+                    return
+                if not options:
+                    answer = answer[:256 if kind == "short" else 1024] or "(attachment only)"
+                    break
+                match = next((o for i, o in enumerate(options, 1)
+                              if answer.lower() in (str(i), o.lower(), o.lower()[:1] if kind == "yes_no" else "")),
+                             None)
+                if match:
+                    answer = match
+                    break
+                await dm.send("Reply with one of the numbers above.")
+            answers[f"{number}. {question['question_text']}"] = answer
+
+        seconds = int(time.monotonic() - started)
+        await dm.send("Type `submit` to send your answers, or anything else to throw them away.")
+        final = await self.reply(user, dm)
+        if final is None:
+            return
+        if final.lower() != "submit":
+            return await dm.send("❌ Thrown away.")
+        await self.submit(guild, user, form, answers, seconds)
+        await dm.send("✅ Sent. You'll get a DM when it's reviewed.")
+
+    async def submit(self, guild, user, form: dict, answers: dict, seconds: int):
+        cursor = await self.bot.db.execute(
+            "INSERT INTO form_responses (form_id, user_id, responses_json, submitted_at) VALUES (?, ?, ?, ?)",
+            (form["id"], user.id, json.dumps(answers), utc_now().isoformat()))
+        channel = guild.get_channel(form["log_channel_id"] or 0)
+        if not channel:
+            return
+        view = discord.ui.View(timeout=None)
+        view.add_item(ReviewButton("approved", cursor.lastrowid))
+        view.add_item(ReviewButton("denied", cursor.lastrowid))
+        try:
+            await channel.send(embed=await self.card(cursor.lastrowid, form, user.id, answers, seconds), view=view)
+        except discord.HTTPException as e:
+            print(f"Couldn't post application for form {form['id']}: {e}")
+
+    async def card(self, response_id: int, form: dict, user_id: int, answers: dict,
+                   seconds: int = None) -> discord.Embed:
+        history = await self.bot.db.fetchall(
+            "SELECT status FROM form_responses WHERE form_id = ? AND user_id = ? AND id < ?",
+            (form["id"], user_id, response_id))
+        lines = [f"From <@{user_id}> (account made {discord.utils.format_dt(discord.utils.snowflake_time(user_id), 'R')})"]
+        if history:
+            statuses = [r["status"] for r in history]
+            lines.append(f"Applied {len(statuses)} time(s) before: {statuses.count('approved')} approved, "
+                         f"{statuses.count('denied')} denied")
+        if seconds is not None:
+            rushed = " ⚠️ very fast" if seconds < 5 * len(answers) else ""
+            lines.append(f"Filled in {seconds // 60}m {seconds % 60}s{rushed}")
+        embed = discord.Embed(title=f"📝 {form['name'][:200]} · #{response_id}", description="\n".join(lines),
+                              color=Colors.WARNING)
+        # 20 answers of 200 characters stays under Discord's embed limit
+        for question, answer in list(answers.items())[:MAX_QUESTIONS]:
+            embed.add_field(name=question[:60], value=str(answer)[:200] or "-", inline=False)
+        return embed
+
+    # ========== REVIEWING ==========
+    async def review(self, guild, response_id: int, status: str, reviewer, note: str) -> str:
+        row = await self.bot.db.fetchone(
+            "SELECT r.user_id, f.name, f.reward_role_id FROM form_responses r JOIN forms f ON f.id = r.form_id "
+            "WHERE r.id = ? AND f.guild_id = ?", (response_id, guild.id))
+        if not row:
+            return "❌ Application not found."
+        done = await self.bot.db.execute(
+            "UPDATE form_responses SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (status, reviewer.id, note, utc_now().isoformat(), response_id))
+        if not done.rowcount:
+            return "❌ Someone already reviewed this one."
+
+        result = f"{'✅ Approved' if status == 'approved' else '❌ Denied'} by {reviewer.mention}"
+        member = guild.get_member(row["user_id"])
+        if not member:
+            return result + " (they've left the server)"
+        role = guild.get_role(row["reward_role_id"] or 0)
+        if status == "approved" and role:
+            try:
+                if not safe_role(role):
+                    raise ValueError
+                await member.add_roles(role, reason=f"Application approved by {reviewer}")
+                result += f" · gave {role.mention}"
+            except (discord.HTTPException, ValueError):
+                result += " · ⚠️ I couldn't give the role"
+        try:
+            extra = f"\n**Note:** {note}" if note else ""
+            await member.send(f"Your application **{row['name']}** in {guild.name} was **{status}**.{extra}")
+        except discord.HTTPException:
+            result += " · DM failed"
+        return result
+
+    async def close_card(self, interaction: discord.Interaction, result: str):
+        if result.startswith("❌ Application") or result.startswith("❌ Someone"):
+            return await interaction.followup.send(result, ephemeral=True)
+        await interaction.message.edit(content=result, view=None,
+                                       allowed_mentions=discord.AllowedMentions.none())
+
+    # ========== COMMANDS ==========
+    @commands.hybrid_group(name="form", fallback="list", invoke_without_command=True)
+    @commands.guild_only()
     @commands.has_permissions(manage_messages=True)
-    async def form(self, ctx: commands.Context):
-        """Form management commands"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="📝 Form Commands",
-                description="```\n,,form create <name> [description]      - Create new form\n,,form question add <fid> <type> <text> - Add question\n,,form question remove <qid>            - Remove question\n,,form button <fid> <label> [color]     - Customize button\n,,form channel <fid> #channel [text]    - Set form channel\n,,form logchannel <fid> #channel        - Set log channel\n,,form open/close <fid>                 - Open/close form\n,,form delete <fid>                     - Delete form\n,,form list                             - List all forms\n,,form responses <fid> [@user]          - View responses\n,,form approve/deny <rid> [reason]      - Review response\n,,form stats <fid>                      - Form statistics\n```\n\n**Question types:** short, long, yes_no, multiple_choice",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+    async def form(self, ctx):
+        """List this server's forms."""
+        forms = await self.bot.db.fetchall(
+            "SELECT id, name, is_open FROM forms WHERE guild_id = ? ORDER BY id DESC", (ctx.guild.id,))
+        text = "\n".join(f"**#{f['id']}** {'🟢' if f['is_open'] else '🔴'} {f['name']}" for f in forms)
+        embed = discord.Embed(title="📝 Forms", color=Colors.PRIMARY,
+                              description=text[:4000] or f"None yet. Start with `{ctx.clean_prefix}form create <name>`.")
+        await ctx.send(embed=embed, ephemeral=True)
 
     @form.command(name="create")
-    async def f_create(self, ctx: commands.Context, name: str, *, description: str = ""):
-        """Create a new form"""
-        if len(name) > 100:
-            return await ctx.send("❌ Form name must be less than 100 characters.", ephemeral=True)
-        
-        db = Database()
-        try:
-            cursor = await db.execute(
-                "INSERT INTO forms (guild_id, name, description, created_by) VALUES (?, ?, ?, ?)",
-                (ctx.guild.id, name, description, ctx.author.id)
-            )
-            form_id = cursor.lastrowid
-            
-            embed = discord.Embed(
-                title="✅ Form Created",
-                description=f"**ID:** `{form_id}`\n**Name:** {name}\n**Description:** {description or 'None'}",
-                color=Colors.SUCCESS,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Next Steps", value=f"1. Add questions: `,,form question add {form_id} <type> <text>`\n2. Set channel: `,,form channel {form_id} #channel`\n3. Open form: `,,form open {form_id}`", inline=False)
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def create(self, ctx, *, name: commands.Range[str, 1, 100]):
+        """Make a new form."""
+        cursor = await self.bot.db.execute(
+            "INSERT INTO forms (guild_id, name, description, created_by) VALUES (?, ?, '', ?)",
+            (ctx.guild.id, name, ctx.author.id))
+        p, i = ctx.clean_prefix, cursor.lastrowid
+        await ctx.send(f"✅ Form **#{i}** created.\n1. `{p}form question add {i} short Why do you want to join?`\n"
+                       f"2. `{p}form logchannel {i} #staff`\n3. `{p}form post {i} #apply`", ephemeral=True)
 
-    @form.group(name="question")
-    async def f_question(self, ctx: commands.Context):
-        """Manage form questions"""
-        if ctx.invoked_subcommand is None:
-            embed = discord.Embed(
-                title="📋 Question Commands",
-                description="```\n,,form question add <fid> <type> <text>\n,,form question remove <qid>\n```",
-                color=Colors.PRIMARY
-            )
-            await ctx.send(embed=embed, ephemeral=True)
+    @form.group(name="question", fallback="list", invoke_without_command=True)
+    async def question(self, ctx, form_id: int):
+        """See a form's questions."""
+        if await self.get(ctx, form_id):
+            lines = [f"**{n}.** {q['question_text']} *({q['question_type']})*"
+                     for n, q in enumerate(await self.questions(form_id), 1)]
+            await ctx.send("\n".join(lines)[:2000] or "No questions yet.", ephemeral=True,
+                           allowed_mentions=discord.AllowedMentions.none())
 
-    @f_question.command(name="add")
-    async def fq_add(self, ctx: commands.Context, form_id: int, question_type: str, *, question_text: str):
-        """Add a question to a form"""
-        valid_types = ["short", "long", "yes_no", "multiple_choice"]
-        if question_type.lower() not in valid_types:
-            return await ctx.send(f"❌ Type must be: {', '.join(valid_types)}", ephemeral=True)
-        
-        if len(question_text) > 500:
-            return await ctx.send("❌ Question text must be less than 500 characters.", ephemeral=True)
-        
-        db = Database()
-        try:
-            # Check if form exists
-            form = await db.fetchone(
-                "SELECT id FROM forms WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            if not form:
-                return await ctx.send(f"❌ Form #{form_id} not found.", ephemeral=True)
-            
-            # Get next position
-            pos_result = await db.fetchone(
-                "SELECT MAX(position) as max_pos FROM form_questions WHERE form_id = ?",
-                (form_id,)
-            )
-            position = (pos_result['max_pos'] or 0) + 1
-            
-            # Handle multiple choice options
-            options = None
-            if question_type.lower() == "multiple_choice":
-                await ctx.send("📝 Enter options separated by commas (e.g., `Option 1, Option 2, Option 3`):\nType `cancel` to cancel.", ephemeral=True)
-                
-                def check(m):
-                    return m.author == ctx.author and m.channel == ctx.channel
-                
-                try:
-                    opts_msg = await self.bot.wait_for('message', timeout=60.0, check=check)
-                    if opts_msg.content.lower() == "cancel":
-                        return await ctx.send("❌ Multiple choice setup cancelled.", ephemeral=True)
-                    options = opts_msg.content[:500]
-                except asyncio.TimeoutError:
-                    return await ctx.send("❌ Timed out. Please run the command again.", ephemeral=True)
-            
-            await db.execute(
-                "INSERT INTO form_questions (form_id, question_text, question_type, options, position) VALUES (?, ?, ?, ?, ?)",
-                (form_id, question_text, question_type.lower(), options, position)
-            )
-            
-            await ctx.send(f"✅ Question {position} added to form #{form_id}.", ephemeral=True)
-            
-        finally:
-            await db.close()
+    @question.command(name="add")
+    async def question_add(self, ctx, form_id: int, kind: str, *, text: commands.Range[str, 1, 500]):
+        """Types: short, long, yes_no, multiple_choice (Question | A, B, C)."""
+        kind = kind.lower()
+        if kind not in TYPES:
+            return await ctx.send(f"❌ Type must be one of: {', '.join(TYPES)}", ephemeral=True)
+        if not await self.get(ctx, form_id):
+            return
+        options = None
+        if kind == "multiple_choice":
+            text, _, options = (part.strip() for part in text.partition("|"))
+            if len([o for o in options.split(",") if o.strip()]) < 2:
+                return await ctx.send("❌ Write it as `Favourite color? | Red, Blue`.", ephemeral=True)
+        existing = await self.questions(form_id)
+        if len(existing) >= MAX_QUESTIONS:
+            return await ctx.send(f"❌ A form can have {MAX_QUESTIONS} questions.", ephemeral=True)
+        position = max((q["position"] for q in existing), default=0) + 1
+        await self.bot.db.execute(
+            "INSERT INTO form_questions (form_id, question_text, question_type, options, position) "
+            "VALUES (?, ?, ?, ?, ?)", (form_id, text, kind, options, position))
+        await ctx.send(f"✅ Added question {len(existing) + 1}.", ephemeral=True)
 
-    @f_question.command(name="remove")
-    async def fq_remove(self, ctx: commands.Context, question_id: int):
-        """Remove a question from a form"""
-        db = Database()
+    @question.command(name="remove")
+    async def question_remove(self, ctx, form_id: int, number: int):
+        """Remove a question by its number in the list."""
+        if not await self.get(ctx, form_id):
+            return
+        questions = await self.questions(form_id)
+        if not 1 <= number <= len(questions):
+            return await ctx.send("❌ No question with that number.", ephemeral=True)
+        await self.bot.db.execute("DELETE FROM form_questions WHERE id = ?", (questions[number - 1]["id"],))
+        await ctx.send("✅ Removed.", ephemeral=True)
+
+    @form.command(name="post", aliases=["channel"])
+    async def post(self, ctx, form_id: int, channel: discord.TextChannel, *,
+                   text: str = "Press the button to apply."):
+        """Open a form and post its button."""
+        form = await self.get(ctx, form_id)
+        if not form:
+            return
+        if not await self.questions(form_id):
+            return await ctx.send("❌ Add a question first.", ephemeral=True)
+        perms = channel.permissions_for(ctx.author)
+        if not (perms.view_channel and perms.send_messages):
+            return await ctx.send("❌ You can't post in that channel.", ephemeral=True)
+        view = discord.ui.View(timeout=None)
+        view.add_item(ApplyButton(form_id, form["button_label"] or "Apply", form["button_color"] or "green"))
         try:
-            # Check if question exists
-            question = await db.fetchone(
-                "SELECT form_id FROM form_questions WHERE id = ?",
-                (question_id,)
-            )
-            if not question:
-                return await ctx.send(f"❌ Question #{question_id} not found.", ephemeral=True)
-            
-            await db.execute("DELETE FROM form_questions WHERE id = ?", (question_id,))
-            await ctx.send(f"✅ Question #{question_id} removed.", ephemeral=True)
-            
-        finally:
-            await db.close()
+            await channel.send(f"**{form['name']}**\n{text}"[:2000], view=view,
+                               allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            return await ctx.send("❌ I can't post there.", ephemeral=True)
+        await self.update(form_id, "channel_id", channel.id)
+        await self.update(form_id, "is_open", 1)
+        await ctx.send(f"✅ Posted in {channel.mention} and open.", ephemeral=True)
 
     @form.command(name="button")
-    async def f_button(self, ctx: commands.Context, form_id: int, label: str, color: str = "green"):
-        """Customize the apply button"""
-        valid_colors = ["green", "blue", "red", "gray"]
-        if color.lower() not in valid_colors:
-            return await ctx.send(f"❌ Color must be: {', '.join(valid_colors)}", ephemeral=True)
-        
-        if len(label) > 80:
-            return await ctx.send("❌ Button label must be less than 80 characters.", ephemeral=True)
-        
-        db = Database()
-        try:
-            await db.execute(
-                "UPDATE forms SET button_label = ?, button_color = ? WHERE id = ? AND guild_id = ?",
-                (label, color.lower(), form_id, ctx.guild.id)
-            )
-            await ctx.send(f"✅ Button set: `{label}` ({color})", ephemeral=True)
-        finally:
-            await db.close()
-
-    @form.command(name="channel")
-    async def f_channel(self, ctx: commands.Context, form_id: int, channel: discord.TextChannel, *, text: str = "Click the button below to apply"):
-        """Set the channel where the form will be posted"""
-        db = Database()
-        try:
-            form = await db.fetchone(
-                "SELECT name, button_label, button_color FROM forms WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            if not form:
-                return await ctx.send(f"❌ Form #{form_id} not found.", ephemeral=True)
-            
-            # Create sticky message
-            cursor = await db.execute(
-                "INSERT INTO sticky_messages (guild_id, channel_id, content) VALUES (?, ?, ?)",
-                (ctx.guild.id, channel.id, text)
-            )
-            sticky_id = cursor.lastrowid
-            
-            await db.execute(
-                "UPDATE forms SET channel_id = ?, sticky_id = ? WHERE id = ?",
-                (channel.id, sticky_id, form_id)
-            )
-            
-            # Send the form
-            view = FormStartView(
-                self.bot,
-                form_id,
-                form['name'],
-                form.get('button_label') or "Apply",
-                form.get('button_color') or "green"
-            )
-            await channel.send(content=text, view=view)
-            
-            await ctx.send(f"✅ Form posted in {channel.mention}", ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def button(self, ctx, form_id: int, label: str, color: str = "green"):
+        """Button text and color (green, blue, red, gray). Post again to apply."""
+        if color.lower() not in STYLES:
+            return await ctx.send(f"❌ Colors: {', '.join(STYLES)}", ephemeral=True)
+        if await self.get(ctx, form_id):
+            await self.update(form_id, "button_label", label[:80])
+            await self.update(form_id, "button_color", color.lower())
+            await ctx.send("✅ Saved. Post the form again to see it.", ephemeral=True)
 
     @form.command(name="logchannel")
-    async def f_logchannel(self, ctx: commands.Context, form_id: int, channel: discord.TextChannel):
-        """Set the log channel for form responses"""
-        db = Database()
-        try:
-            await db.execute(
-                "UPDATE forms SET log_channel_id = ? WHERE id = ? AND guild_id = ?",
-                (channel.id, form_id, ctx.guild.id)
-            )
-            await ctx.send(f"✅ Log channel set to {channel.mention}", ephemeral=True)
-        finally:
-            await db.close()
+    async def logchannel(self, ctx, form_id: int, channel: discord.TextChannel):
+        """Where applications arrive for review."""
+        if not channel.permissions_for(ctx.author).view_channel:
+            return await ctx.send("❌ You can't see that channel.", ephemeral=True)
+        if await self.get(ctx, form_id):
+            await self.update(form_id, "log_channel_id", channel.id)
+            await ctx.send(f"✅ Applications go to {channel.mention}.", ephemeral=True)
+
+    @form.command(name="role")
+    @commands.has_permissions(manage_roles=True)
+    async def role(self, ctx, form_id: int, role: discord.Role = None):
+        """Role given on approval. Leave empty to remove."""
+        if role and (not safe_role(role) or (ctx.author != ctx.guild.owner and role >= ctx.author.top_role)):
+            return await ctx.send("❌ The role must be below yours and mine, with no staff permissions.",
+                                  ephemeral=True)
+        if await self.get(ctx, form_id):
+            await self.update(form_id, "reward_role_id", role.id if role else None)
+            await ctx.send("✅ Approval role updated.", ephemeral=True)
+
+    @form.command(name="cooldown")
+    async def cooldown(self, ctx, form_id: int, wait: Duration = None):
+        """How long before someone can apply again, e.g. 7d."""
+        if await self.get(ctx, form_id):
+            await self.update(form_id, "cooldown", wait or 0)
+            await ctx.send("✅ Cooldown saved." if wait else "✅ Cooldown removed.", ephemeral=True)
 
     @form.command(name="open")
-    async def f_open(self, ctx: commands.Context, form_id: int):
-        """Open a form for submissions"""
-        db = Database()
-        try:
-            # Check if form has questions
-            question_count = await db.fetchone(
-                "SELECT COUNT(*) as count FROM form_questions WHERE form_id = ?",
-                (form_id,)
-            )
-            if not question_count or question_count['count'] == 0:
-                return await ctx.send(f"❌ Form #{form_id} has no questions. Add questions first with `,,form question add`.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE forms SET is_open = 1 WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            
-            # Add persistent view
-            form = await db.fetchone(
-                "SELECT name, button_label, button_color FROM forms WHERE id = ?",
-                (form_id,)
-            )
-            if form:
-                view = FormStartView(
-                    self.bot,
-                    form_id,
-                    form['name'],
-                    form.get('button_label') or "Apply",
-                    form.get('button_color') or "green"
-                )
-                self.bot.add_view(view)
-            
-            await ctx.send(f"✅ Form #{form_id} is now **open** for submissions.", ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def open_form(self, ctx, form_id: int):
+        """Start accepting applications."""
+        if not await self.get(ctx, form_id):
+            return
+        if not await self.questions(form_id):
+            return await ctx.send("❌ Add a question first.", ephemeral=True)
+        await self.update(form_id, "is_open", 1)
+        await ctx.send("✅ Open.", ephemeral=True)
 
     @form.command(name="close")
-    async def f_close(self, ctx: commands.Context, form_id: int):
-        """Close a form"""
-        db = Database()
-        try:
-            await db.execute(
-                "UPDATE forms SET is_open = 0 WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            await ctx.send(f"✅ Form #{form_id} is now **closed**.", ephemeral=True)
-        finally:
-            await db.close()
-
-    @form.command(name="delete")
-    async def f_delete(self, ctx: commands.Context, form_id: int):
-        """Delete a form and all its data"""
-        # Confirm deletion
-        confirm_msg = await ctx.send(
-            f"⚠️ Are you sure you want to delete form #{form_id} and all its responses?\n"
-            f"Reply with `yes` within 15 seconds to confirm.",
-            ephemeral=True
-        )
-        
-        def check(m):
-            return m.author == ctx.author and m.content.lower() == 'yes' and m.channel == ctx.channel
-        
-        try:
-            await self.bot.wait_for('message', timeout=15.0, check=check)
-        except asyncio.TimeoutError:
-            await ctx.send("❌ Deletion cancelled.", ephemeral=True)
-            return
-        
-        db = Database()
-        try:
-            # Get sticky message ID to delete
-            sticky = await db.fetchone(
-                "SELECT sticky_id FROM forms WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            
-            # Delete sticky message if exists
-            if sticky and sticky.get('sticky_id'):
-                sticky_msg = await db.fetchone(
-                    "SELECT channel_id, last_message_id FROM sticky_messages WHERE id = ?",
-                    (sticky['sticky_id'],)
-                )
-                if sticky_msg and sticky_msg.get('last_message_id'):
-                    channel = ctx.guild.get_channel(sticky_msg['channel_id'])
-                    if channel:
-                        try:
-                            msg = await channel.fetch_message(sticky_msg['last_message_id'])
-                            await msg.delete()
-                        except:
-                            pass
-                
-                await db.execute("DELETE FROM sticky_messages WHERE id = ?", (sticky['sticky_id'],))
-            
-            # Delete form and related data
-            await db.execute("DELETE FROM forms WHERE id = ? AND guild_id = ?", (form_id, ctx.guild.id))
-            await db.execute("DELETE FROM form_questions WHERE form_id = ?", (form_id,))
-            await db.execute("DELETE FROM form_responses WHERE form_id = ?", (form_id,))
-            
-            await ctx.send(f"✅ Form #{form_id} and all associated data deleted.", ephemeral=True)
-            
-        finally:
-            await db.close()
-
-    @form.command(name="list")
-    async def f_list(self, ctx: commands.Context):
-        """List all forms in the server"""
-        db = Database()
-        try:
-            forms = await db.fetchall(
-                "SELECT * FROM forms WHERE guild_id = ? ORDER BY id DESC",
-                (ctx.guild.id,)
-            )
-            
-            if not forms:
-                embed = discord.Embed(
-                    title="📝 Forms",
-                    description="No forms found. Create one with `,,form create <name>`",
-                    color=Colors.PRIMARY
-                )
-                return await ctx.send(embed=embed, ephemeral=True)
-            
-            embed = discord.Embed(
-                title="📝 Forms",
-                description=f"Total: **{len(forms)}**",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            
-            for f in forms:
-                status = "🟢 Open" if f['is_open'] else "🔴 Closed"
-                # Get question count
-                q_count = await db.fetchone(
-                    "SELECT COUNT(*) as count FROM form_questions WHERE form_id = ?",
-                    (f['id'],)
-                )
-                questions = q_count['count'] if q_count else 0
-                
-                embed.add_field(
-                    name=f"#{f['id']} - {f['name']} [{status}]",
-                    value=f"```\n{f['description'][:100] or 'No description'}\nQuestions: {questions}\n```",
-                    inline=False
-                )
-            
-            embed.set_footer(text="Use ,,form info <id> for details")
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def close_form(self, ctx, form_id: int):
+        """Stop accepting applications."""
+        if await self.get(ctx, form_id):
+            await self.update(form_id, "is_open", 0)
+            await ctx.send("✅ Closed.", ephemeral=True)
 
     @form.command(name="info")
-    async def f_info(self, ctx: commands.Context, form_id: int):
-        """Show detailed information about a form"""
-        db = Database()
-        try:
-            form = await db.fetchone(
-                "SELECT * FROM forms WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            
-            if not form:
-                return await ctx.send(f"❌ Form #{form_id} not found.", ephemeral=True)
-            
-            # Get questions
-            questions = await db.fetchall(
-                "SELECT * FROM form_questions WHERE form_id = ? ORDER BY position",
-                (form_id,)
-            )
-            
-            # Get response counts
-            total = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ?", (form_id,))
-            approved = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'approved'", (form_id,))
-            denied = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'denied'", (form_id,))
-            pending = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'pending'", (form_id,))
-            
-            channel = ctx.guild.get_channel(form['channel_id']) if form['channel_id'] else None
-            log_channel = ctx.guild.get_channel(form['log_channel_id']) if form['log_channel_id'] else None
-            
-            embed = discord.Embed(
-                title=f"📝 Form #{form_id}: {form['name']}",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Status", value="🟢 Open" if form['is_open'] else "🔴 Closed", inline=True)
-            embed.add_field(name="Questions", value=str(len(questions)), inline=True)
-            embed.add_field(name="Channel", value=channel.mention if channel else "Not set", inline=True)
-            embed.add_field(name="Log Channel", value=log_channel.mention if log_channel else "Not set", inline=True)
-            embed.add_field(name="Button", value=f"`{form['button_label'] or 'Apply'}` ({form['button_color'] or 'green'})", inline=True)
-            
-            embed.add_field(name="📊 Stats", value=f"Total: {total['count'] or 0}\nApproved: {approved['count'] or 0}\nDenied: {denied['count'] or 0}\nPending: {pending['count'] or 0}", inline=True)
-            
-            if form['description']:
-                embed.add_field(name="Description", value=form['description'][:500], inline=False)
-            
-            if questions:
-                q_text = "\n".join([f"{q['position']}. {q['question_text'][:50]} ({q['question_type']})" for q in questions[:10]])
-                if len(questions) > 10:
-                    q_text += f"\n... and {len(questions) - 10} more"
-                embed.add_field(name="Questions", value=f"```\n{q_text}\n```", inline=False)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def info(self, ctx, form_id: int):
+        """Settings and numbers for a form."""
+        form = await self.get(ctx, form_id)
+        if not form:
+            return
+        rows = await self.bot.db.fetchall("SELECT status FROM form_responses WHERE form_id = ?", (form_id,))
+        statuses = [r["status"] for r in rows]
+        await ctx.send(
+            f"📝 **#{form_id} {form['name']}** · {'open' if form['is_open'] else 'closed'}\n"
+            f"Questions: {len(await self.questions(form_id))}\n"
+            f"Review channel: {('<#%d>' % form['log_channel_id']) if form['log_channel_id'] else 'not set'}\n"
+            f"Approval role: {('<@&%d>' % form['reward_role_id']) if form['reward_role_id'] else 'none'}\n"
+            f"Applications: {len(statuses)} ({statuses.count('pending')} waiting, "
+            f"{statuses.count('approved')} approved, {statuses.count('denied')} denied)",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @form.command(name="responses")
-    @commands.has_permissions(manage_messages=True)
-    async def f_responses(self, ctx: commands.Context, form_id: int, user: discord.Member = None):
-        """View form responses"""
-        db = Database()
+    async def responses(self, ctx, form_id: int, user: discord.Member = None):
+        """The latest applications (sent to your DMs from a prefix command)."""
+        form = await self.get(ctx, form_id)
+        if not form:
+            return
+        query, args = "SELECT * FROM form_responses WHERE form_id = ?", [form_id]
+        if user:
+            query, args = query + " AND user_id = ?", args + [user.id]
+        rows = await self.bot.db.fetchall(query + " ORDER BY id DESC LIMIT 3", tuple(args))
+        if not rows:
+            return await ctx.send("📋 No applications found.", ephemeral=True)
+        # Answers are private: a prefix command would otherwise show them to the whole channel
+        target = ctx if ctx.interaction else ctx.author
         try:
-            form = await db.fetchone("SELECT name FROM forms WHERE id = ?", (form_id,))
-            if not form:
-                return await ctx.send(f"❌ Form #{form_id} not found.", ephemeral=True)
-            
-            if user:
-                rows = await db.fetchall(
-                    "SELECT * FROM form_responses WHERE form_id = ? AND user_id = ? ORDER BY submitted_at DESC",
-                    (form_id, user.id)
-                )
-            else:
-                rows = await db.fetchall(
-                    "SELECT * FROM form_responses WHERE form_id = ? ORDER BY submitted_at DESC LIMIT 10",
-                    (form_id,)
-                )
-            
-            if not rows:
-                return await ctx.send("📋 No responses found for this form.", ephemeral=True)
-            
-            for row in rows[:5]:  # Limit to 5 responses per command
-                responses = json.loads(row['responses_json']) if isinstance(row['responses_json'], str) else row['responses_json']
-                
-                status_color = {
-                    "pending": Colors.WARNING,
-                    "approved": Colors.SUCCESS,
-                    "denied": Colors.ERROR
-                }.get(row['status'], Colors.PRIMARY)
-                
-                embed = discord.Embed(
-                    title=f"📝 Response #{row['id']} - {form['name']}",
-                    color=status_color,
-                    timestamp=datetime.fromisoformat(row['submitted_at']) if isinstance(row['submitted_at'], str) else row['submitted_at']
-                )
-                
-                respondent = ctx.guild.get_member(row['user_id'])
-                embed.add_field(name="Submitted By", value=respondent.mention if respondent else f"<@{row['user_id']}>", inline=True)
-                embed.add_field(name="Status", value=row['status'].upper(), inline=True)
-                
-                if row['reviewed_by']:
-                    reviewer = ctx.guild.get_member(row['reviewed_by'])
-                    embed.add_field(name="Reviewed By", value=reviewer.mention if reviewer else f"<@{row['reviewed_by']}>", inline=True)
-                
-                if row['review_note']:
-                    embed.add_field(name="Review Note", value=row['review_note'][:200], inline=False)
-                
-                for q, a in list(responses.items())[:5]:
-                    embed.add_field(name=q[:50], value=a[:100] or "No answer", inline=False)
-                
-                if len(responses) > 5:
-                    embed.set_footer(text=f"+ {len(responses) - 5} more questions")
-                
-                await ctx.send(embed=embed, ephemeral=True)
-            
-            if len(rows) > 5:
-                await ctx.send(f"📋 Showing 5 of {len(rows)} responses. Use `,,form responses {form_id} @user` to filter.", ephemeral=True)
-            
-        finally:
-            await db.close()
+            for row in rows:
+                embed = await self.card(row["id"], form, row["user_id"], json.loads(row["responses_json"]))
+                embed.add_field(name="Status", value=row["status"])
+                await target.send(embed=embed, **({"ephemeral": True} if ctx.interaction else {}))
+        except discord.Forbidden:
+            return await ctx.send("❌ Turn on DMs so I can send them.")
+        if not ctx.interaction:
+            await ctx.send("✅ Sent to your DMs.")
 
     @form.command(name="approve")
-    @commands.has_permissions(manage_messages=True)
-    async def f_approve(self, ctx: commands.Context, response_id: int, *, note: str = "Approved"):
-        """Approve a form response"""
-        db = Database()
-        try:
-            response = await db.fetchone(
-                "SELECT user_id, form_id FROM form_responses WHERE id = ?",
-                (response_id,)
-            )
-            
-            if not response:
-                return await ctx.send(f"❌ Response #{response_id} not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE form_responses SET status = 'approved', reviewed_by = ?, review_note = ?, reviewed_at = ? WHERE id = ?",
-                (ctx.author.id, note, datetime.utcnow().isoformat(), response_id)
-            )
-            
-            # DM the user
-            user = self.bot.get_user(response['user_id'])
-            if user:
-                try:
-                    form = await db.fetchone("SELECT name FROM forms WHERE id = ?", (response['form_id'],))
-                    form_name = form['name'] if form else "Your form"
-                    await user.send(f"✅ Your application for **{form_name}** has been **approved**!\n\n**Note:** {note}")
-                except:
-                    pass
-            
-            await ctx.send(f"✅ Response #{response_id} approved.", ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def approve(self, ctx, response_id: int, *, note: str = ""):
+        """Approve an application."""
+        await ctx.send(await self.review(ctx.guild, response_id, "approved", ctx.author, note), ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @form.command(name="deny")
-    @commands.has_permissions(manage_messages=True)
-    async def f_deny(self, ctx: commands.Context, response_id: int, *, reason: str = "Denied"):
-        """Deny a form response"""
-        db = Database()
-        try:
-            response = await db.fetchone(
-                "SELECT user_id, form_id FROM form_responses WHERE id = ?",
-                (response_id,)
-            )
-            
-            if not response:
-                return await ctx.send(f"❌ Response #{response_id} not found.", ephemeral=True)
-            
-            await db.execute(
-                "UPDATE form_responses SET status = 'denied', reviewed_by = ?, review_note = ?, reviewed_at = ? WHERE id = ?",
-                (ctx.author.id, reason, datetime.utcnow().isoformat(), response_id)
-            )
-            
-            # DM the user
-            user = self.bot.get_user(response['user_id'])
-            if user:
-                try:
-                    form = await db.fetchone("SELECT name FROM forms WHERE id = ?", (response['form_id'],))
-                    form_name = form['name'] if form else "Your form"
-                    await user.send(f"❌ Your application for **{form_name}** has been **denied**.\n\n**Reason:** {reason}")
-                except:
-                    pass
-            
-            await ctx.send(f"❌ Response #{response_id} denied.", ephemeral=True)
-            
-        finally:
-            await db.close()
+    async def deny(self, ctx, response_id: int, *, reason: str = ""):
+        """Deny an application."""
+        await ctx.send(await self.review(ctx.guild, response_id, "denied", ctx.author, reason), ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-    @form.command(name="stats")
-    async def f_stats(self, ctx: commands.Context, form_id: int):
-        """Show statistics for a form"""
-        db = Database()
-        try:
-            form = await db.fetchone(
-                "SELECT name, is_open FROM forms WHERE id = ? AND guild_id = ?",
-                (form_id, ctx.guild.id)
-            )
-            
-            if not form:
-                return await ctx.send(f"❌ Form #{form_id} not found.", ephemeral=True)
-            
-            total = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ?", (form_id,))
-            approved = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'approved'", (form_id,))
-            denied = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'denied'", (form_id,))
-            pending = await db.fetchone("SELECT COUNT(*) as count FROM form_responses WHERE form_id = ? AND status = 'pending'", (form_id,))
-            
-            questions = await db.fetchone("SELECT COUNT(*) as count FROM form_questions WHERE form_id = ?", (form_id,))
-            
-            embed = discord.Embed(
-                title=f"📊 Form #{form_id} Statistics",
-                description=f"**{form['name']}**",
-                color=Colors.PRIMARY,
-                timestamp=datetime.utcnow()
-            )
-            embed.add_field(name="Status", value="🟢 Open" if form['is_open'] else "🔴 Closed", inline=True)
-            embed.add_field(name="Questions", value=str(questions['count'] or 0), inline=True)
-            embed.add_field(name="Total Responses", value=str(total['count'] or 0), inline=True)
-            embed.add_field(name="✅ Approved", value=str(approved['count'] or 0), inline=True)
-            embed.add_field(name="❌ Denied", value=str(denied['count'] or 0), inline=True)
-            embed.add_field(name="⏳ Pending", value=str(pending['count'] or 0), inline=True)
-            
-            if total['count'] and total['count'] > 0:
-                approval_rate = (approved['count'] or 0) / total['count'] * 100
-                embed.add_field(name="Approval Rate", value=f"{approval_rate:.1f}%", inline=True)
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        finally:
-            await db.close()
+    @form.command(name="delete")
+    async def delete(self, ctx, form_id: int, confirm: str = ""):
+        """Delete a form and its applications. Add the word confirm."""
+        if not await self.get(ctx, form_id):
+            return
+        if confirm.lower() != "confirm":
+            return await ctx.send("⚠️ This deletes every application too. Run it again ending with `confirm`.",
+                                  ephemeral=True)
+        for table, column in (("form_questions", "form_id"), ("form_responses", "form_id"), ("forms", "id")):
+            await self.bot.db.execute(f"DELETE FROM {table} WHERE {column} = ?", (form_id,))
+        await ctx.send("✅ Deleted.", ephemeral=True)
 
 
-# ========== SETUP FUNCTION ==========
 async def setup(bot: commands.Bot):
-    """Setup function for loading the cog"""
-    cog = Forms(bot)
-    await bot.add_cog(cog)
-    await cog._load_persistent_views()
-    print("✅ Forms cog loaded")
+    await bot.add_cog(Forms(bot))
