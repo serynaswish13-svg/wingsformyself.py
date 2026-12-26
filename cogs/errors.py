@@ -127,6 +127,8 @@ class ErrorHandler(commands.Cog):
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):
+        if getattr(ctx, "error_handled", False):
+            return
         if isinstance(error, commands.CommandNotFound):
             return await self.suggest(ctx)
         # unwrap to the real exception (hybrid commands wrap twice)

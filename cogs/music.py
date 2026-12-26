@@ -1,735 +1,883 @@
-import discord
-from discord.ext import commands
-from discord.ui import View, Button
-from datetime import datetime
 import asyncio
-import re
-import yt_dlp as youtube_dl
+import difflib
 import os
 import random
-import difflib
+import re
+import shlex
+import shutil
 from collections import deque
-from typing import Optional, Tuple, Dict, Any, List
+from dataclasses import dataclass
+from typing import Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
-# ========== COOKIE SETUP ==========
+import discord
+import yt_dlp
+from discord.ext import commands
+
+from systems.database import Database
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-COOKIES_PATH = os.path.join(BASE_DIR, 'cookies.txt')
-COOKIES_AVAILABLE = os.path.exists(COOKIES_PATH)
+COOKIES_PATH = os.path.join(BASE_DIR, "cookies.txt")
 
-if COOKIES_AVAILABLE:
-    print(f"[ MUSIC ] ✅ Cookies loaded from {COOKIES_PATH}")
-else:
-    print(f"[ MUSIC ] ⚠️ No cookies file found. YouTube may block requests.")
+# render-build.sh installs FFmpeg to ~/bin, which may not be on PATH at runtime
+FFMPEG = shutil.which("ffmpeg") or os.path.expanduser("~/bin/ffmpeg")
+RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 
-# ========== FFMPEG OPTIONS ==========
-FFMPEG_OPTIONS = {
-    'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -loglevel quiet',
-    'options': '-vn -bufsize 64k -loglevel quiet'
+YDL_BASE = {
+    "quiet": True,
+    "no_warnings": True,
+    "ignoreerrors": True,
+    "format": "bestaudio/best",
 }
 
-# ========== YT-DLP CONFIG – FORCED RELIABLE FORMAT ==========
-YDL_COMMON = {
-    'quiet': True,
-    'no_warnings': True,
-    'ignoreerrors': True,
-    'cookiefile': COOKIES_PATH if COOKIES_AVAILABLE else None,
-    'extract_flat': False,
+# Only these sites are fetched, so a link can't make the bot request arbitrary addresses
+ALLOWED_HOSTS = ("youtube.com", "youtu.be", "soundcloud.com")
+
+# name -> (ffmpeg audio filter, playback speed)
+FILTERS = {
+    "off": (None, 1.0),
+    "bassboost": ("bass=g=10", 1.0),
+    "nightcore": ("asetrate=48000*1.2,aresample=48000", 1.2),
+    "slowed": ("asetrate=48000*0.85,aresample=48000", 0.85),
+    "8d": ("apulsator=hz=0.09", 1.0),
 }
 
-# Force format 140 (m4a audio) which almost always works.
-# Fallback to bestaudio if 140 not available.
-YDL_YOUTUBE = {
-    **YDL_COMMON,
-    'format': '140/bestaudio',
-    'extractor_args': {
-        'youtube': {
-            'player_client': ['android', 'ios'],
-        }
-    }
-}
+MAX_QUEUE = 500
+MAX_PLAYLIST = 100
+IDLE_TIMEOUT = 300  # seconds of nothing to play before leaving
+ALONE_TIMEOUT = 120  # seconds with no listeners before leaving
 
-YDL_SOUNDCLOUD = {
-    **YDL_COMMON,
-    'format': 'bestaudio/best',
-    'cookiefile': None,
-}
-
-YDL_FALLBACK = YDL_YOUTUBE
-
-# ========== COLORS ==========
-COLORS = {
-    'success': 0x2d8a4e,
-    'error': 0xe74c3c,
-    'info': 0x3498db,
-    'music': 0x9b59b6,
-    'warning': 0xf39c12
-}
+COLORS = {"success": 0x2d8a4e, "error": 0xe74c3c, "info": 0x3498db}
+NOISE = {"official", "music", "video", "lyrics", "audio", "hd", "4k"}
 
 
-# ========== SMART SEARCH SYSTEM ==========
-class SmartSearch:
-    def __init__(self):
-        self.search_cache = {}
-        self.noise_words = {
-            'official', 'music', 'video', 'lyrics', 'audio', 'hd', '4k', '8k',
-            'explicit', 'clean', 'remastered', 'live', 'studio', 'version',
-            'album', 'single', 'edit', 'mix', 'radio', 'acoustic', 'demo',
-            'remix', 'cover', 'instrumental', 'karaoke', 'slowed', 'reverb',
-            'sped up', 'nightcore', 'bass boosted', 'extended', 'club mix'
-        }
-        self.word_map = {
-            'u': 'you', 'r': 'are', '2': 'to', '4': 'for', '8': 'ate',
-            'b': 'be', 'c': 'see', 'y': 'why', '&': 'and', '@': 'at',
-            '#': 'number', '+': 'plus', '%': 'percent'
-        }
+class MusicError(commands.CommandError):
+    pass
 
-    def is_url(self, text: str) -> bool:
-        url_patterns = [
-            r'^https?://',
-            r'^www\.',
-            r'youtube\.com/watch',
-            r'youtu\.be/',
-            r'soundcloud\.com/',
-            r'spotify\.com/',
-            r'apple\.com/music',
-        ]
-        for pattern in url_patterns:
-            if re.search(pattern, text.lower()):
-                return True
-        return False
 
-    def normalize_query(self, query: str) -> str:
-        original = query.lower().strip()
-        normalized = re.sub(r'[^\w\s]', ' ', original)
-        words = normalized.split()
-        mapped_words = [self.word_map.get(w, w) for w in words]
-        normalized = ' '.join(mapped_words)
-        filtered = [w for w in normalized.split() if w not in self.noise_words]
-        return ' '.join(filtered) if filtered else normalized
+@dataclass
+class Track:
+    title: str
+    url: str  # page address; the audio stream is looked up right before playing
+    duration: Optional[int]
+    requester_id: int
+    requester: str
 
-    def generate_variations(self, query: str) -> List[str]:
-        variations = {query}
-        words = query.lower().split()
-        short_words = {'a', 'an', 'the', 'of', 'to', 'for', 'in', 'on', 'at', 'by', 'with', 'without'}
-        filtered = [w for w in words if w not in short_words]
-        if filtered and len(' '.join(filtered)) > 3:
-            variations.add(' '.join(filtered))
-        if len(words) <= 2 and len(query) < 20:
-            variations.add(f"{query} song")
-            variations.add(f"{query} audio")
-            variations.add(f"{query} official")
-        if len(words) >= 2:
-            variations.add(' '.join(words))
-            variations.add(f"{words[-1]} by {' '.join(words[:-1])}")
-        no_special = re.sub(r'[^a-zA-Z0-9\s]', '', query)
-        if no_special != query and len(no_special) > 3:
-            variations.add(no_special)
-        return list(variations)[:8]
 
-    def calculate_relevance(self, result_title: str, search_query: str) -> float:
-        result_lower = result_title.lower()
-        query_lower = search_query.lower()
-        query_words = set(query_lower.split())
-        result_words = set(result_lower.split())
-        meaningful_query = {w for w in query_words if len(w) > 2}
-        meaningful_result = {w for w in result_words if len(w) > 2}
-        if not meaningful_query:
-            return 0.5
-        common = meaningful_query.intersection(meaningful_result)
-        word_score = len(common) / len(meaningful_query)
-        seq_similarity = difflib.SequenceMatcher(None, query_lower, result_lower[:len(query_lower)*2]).ratio()
-        title_boost = 0.2 if query_lower in result_lower else 0
-        return min((word_score * 0.5) + (seq_similarity * 0.3) + title_boost, 1.0)
+def fmt_time(seconds: Optional[float]) -> str:
+    if seconds is None:
+        return "Live"
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
-    async def smart_search(self, query: str, ydl) -> Optional[Dict[str, Any]]:
-        cache_key = query.lower().strip()
-        if cache_key in self.search_cache:
-            cached = self.search_cache[cache_key]
-            if cached and datetime.now().timestamp() - cached.get('timestamp', 0) < 3600:
-                return cached['result']
-        normalized = self.normalize_query(query)
-        variations = self.generate_variations(normalized)
-        best_result = None
-        best_score = 0.0
-        for variation in variations:
+
+def parse_time(text: str) -> int:
+    """Accepts 90, 1:30 or 1:02:03."""
+    parts = text.strip().split(":")
+    if len(parts) > 3 or not all(p.isdecimal() for p in parts):
+        raise MusicError("Use a time like `90`, `1:30` or `1:02:03`.")
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def clean_title(title: str) -> str:
+    return discord.utils.escape_markdown(title)[:90]
+
+
+# ========== LOOKUPS ==========
+def extract(query: str, **options) -> Optional[dict]:
+    """Blocking yt-dlp call. Always run it in a thread."""
+    opts = {**YDL_BASE, **options}
+    if os.path.exists(COOKIES_PATH) and "soundcloud" not in query and not query.startswith("scsearch"):
+        opts["cookiefile"] = COOKIES_PATH
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(query, download=False)
+
+
+def link_host(text: str) -> Optional[str]:
+    if not re.match(r"^https?://", text, re.IGNORECASE):
+        return None
+    return (urlparse(text).hostname or "").lower()
+
+
+def allowed(host: str) -> bool:
+    return any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS)
+
+
+def relevance(title: str, query: str) -> float:
+    title, query = title.lower(), query.lower()
+    wanted = [w for w in re.findall(r"\w+", query) if w not in NOISE] or query.split()
+    found = sum(w in title for w in wanted) / max(len(wanted), 1)
+    score = found * 0.7 + difflib.SequenceMatcher(None, query, title).ratio() * 0.3
+    # Don't hand someone a remix or cover they didn't ask for
+    for variant in ("remix", "cover", "karaoke", "nightcore", "slowed", "sped up", "live"):
+        if variant in title and variant not in query:
+            score -= 0.15
+    return score
+
+
+def to_track(entry: dict, member: discord.abc.User) -> Optional[Track]:
+    url = entry.get("webpage_url") or entry.get("url")
+    if not url and entry.get("id"):
+        url = f"https://www.youtube.com/watch?v={entry['id']}"
+    if not url:
+        return None
+    duration = entry.get("duration")
+    return Track(entry.get("title") or "Unknown", url, int(duration) if duration else None,
+                 member.id, member.display_name)
+
+
+async def search(query: str, member, source: str = "ytsearch", count: int = 5) -> List[Track]:
+    info = await asyncio.to_thread(extract, f"{source}{count}:{query}", extract_flat="in_playlist")
+    tracks = [to_track(e, member) for e in (info or {}).get("entries") or [] if e]
+    return [t for t in tracks if t]
+
+
+async def find_tracks(query: str, member) -> List[Track]:
+    """A link gives that song (or a whole playlist); words give the best search match."""
+    query = query.strip().strip("<>")
+    host = link_host(query)
+    if host is None:
+        results = await search(query, member) or await search(query, member, "scsearch")
+        return [max(results, key=lambda t: relevance(t.title, query))] if results else []
+    if not allowed(host):
+        raise MusicError("Only YouTube and SoundCloud links work. For other sites, type the song name.")
+
+    # A video link that happens to carry a playlist plays just that video
+    single = "v" in parse_qs(urlparse(query).query) or host == "youtu.be"
+    info = await asyncio.to_thread(extract, query, extract_flat="in_playlist",
+                                   noplaylist=single, playlistend=MAX_PLAYLIST)
+    if not info:
+        return []
+    if info.get("entries") is not None:
+        tracks = [to_track(e, member) for e in info["entries"] if e]
+        return [t for t in tracks if t][:MAX_PLAYLIST]
+    info.setdefault("webpage_url", query)
+    track = to_track(info, member)
+    return [track] if track else []
+
+
+def pick_stream(info: dict) -> Optional[str]:
+    if info.get("url"):
+        return info["url"]
+    for f in info.get("requested_formats") or info.get("formats") or []:
+        if f.get("acodec") != "none" and f.get("url"):
+            return f["url"]
+    return None
+
+
+class Source(discord.PCMVolumeTransformer):
+    """Volume control, plus a count of how much audio has actually been played."""
+
+    def __init__(self, original, volume: float, start: float, speed: float):
+        super().__init__(original, volume)
+        self.position = float(start)
+        self._step = 0.02 * speed
+
+    def read(self) -> bytes:
+        data = super().read()
+        if data:
+            self.position += self._step
+        return data
+
+
+# ========== PLAYER ==========
+class Player:
+    """One per server. A single task plays the queue, so two songs can never start at once."""
+
+    def __init__(self, cog: "Music", guild: discord.Guild, channel, volume: int, stay: bool):
+        self.cog, self.guild, self.channel = cog, guild, channel
+        self.queue: deque = deque()
+        self.history: deque = deque(maxlen=20)
+        self.current: Optional[Track] = None
+        self.volume = volume / 100
+        self.stay = stay
+        self.loop_mode = "off"  # off / track / queue
+        self.filter = "off"
+        self.start_at = 0
+        self.action = None  # why the current song is ending: skip / restart / drop
+        self.message = None
+        self.announced = None
+        self.wake = asyncio.Event()
+        self.done = asyncio.Event()
+        self.task = asyncio.create_task(self.run())
+
+    @property
+    def voice(self) -> Optional[discord.VoiceClient]:
+        return self.guild.voice_client
+
+    @property
+    def position(self) -> float:
+        source = self.voice.source if self.voice else None
+        return source.position if isinstance(source, Source) else 0.0
+
+    def add(self, tracks: List[Track], front: bool = False) -> int:
+        room = max(MAX_QUEUE - len(self.queue), 0)
+        tracks = tracks[:room]
+        if front:
+            self.queue.extendleft(reversed(tracks))
+        else:
+            self.queue.extend(tracks)
+        self.wake.set()
+        return len(tracks)
+
+    def interrupt(self, action: str, start_at: int = 0):
+        """End the current song for a reason."""
+        self.action, self.start_at = action, start_at
+        if self.voice and (self.voice.is_playing() or self.voice.is_paused()):
+            self.voice.stop()
+
+    def finish(self):
+        action, self.action = self.action, None
+        if action == "restart" or (action is None and self.loop_mode == "track"):
+            return
+        if action != "drop" and self.current:
+            self.history.append(self.current)
+            if self.loop_mode == "queue":
+                self.queue.append(self.current)
+        self.current = None
+
+    async def say(self, **kwargs):
+        try:
+            return await self.channel.send(**kwargs)
+        except discord.HTTPException:
+            return None
+
+    async def announce(self):
+        embed = discord.Embed(title="▶️ Now Playing", color=COLORS["success"],
+                              description=f"**{clean_title(self.current.title)}** [{fmt_time(self.current.duration)}]")
+        embed.set_footer(text=f"Requested by {self.current.requester}")
+        if self.message:
             try:
-                search_query = f"ytsearch5:{variation}"
-                info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
-                if info and info.get('entries'):
-                    for entry in info['entries']:
-                        if entry is None:
-                            continue
-                        if entry.get('title'):
-                            title = entry['title']
-                            score = self.calculate_relevance(title, query)
-                            if query.lower() in title.lower():
-                                score += 0.15
-                            if score > best_score:
-                                best_score = score
-                                best_result = {
-                                    'title': title,
-                                    'id': entry['id'],
-                                    'url': f"https://youtube.com/watch?v={entry['id']}",
-                                    'duration': entry.get('duration'),
-                                    'score': score
-                                }
-                                if score >= 0.85:
-                                    break
-                    if best_score >= 0.85:
+                await self.message.delete()
+            except discord.HTTPException:
+                pass
+        self.message = await self.say(embed=embed, view=MusicControls(self.cog, self))
+
+    async def run(self):
+        try:
+            while True:
+                if self.current is None:
+                    if not self.queue:
+                        self.wake.clear()
+                        try:
+                            await asyncio.wait_for(self.wake.wait(), None if self.stay else IDLE_TIMEOUT)
+                        except asyncio.TimeoutError:
+                            if not self.stay:
+                                break
+                        continue
+                    self.current = self.queue.popleft()
+                    self.start_at, self.action = 0, None
+
+                if not self.voice or not self.voice.is_connected():
+                    await asyncio.sleep(5)  # give a voice reconnect a chance
+                    if not self.voice or not self.voice.is_connected():
                         break
-            except Exception as e:
-                print(f"Search variation '{variation}' failed: {e}")
-                continue
-        if best_result:
-            self.search_cache[cache_key] = {'result': best_result, 'timestamp': datetime.now().timestamp()}
-        return best_result
 
+                await self.play_current()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[ MUSIC ] Player error in {self.guild.id}: {type(e).__name__}: {e}")
+            await self.say(content="❌ The player stopped because of an error.")
+        await self.destroy()
 
-class SearchResultsView(View):
-    def __init__(self, tracks: List[Dict], query: str, ctx: commands.Context, timeout: int = 30):
-        super().__init__(timeout=timeout)
-        self.tracks = tracks[:5]
-        self.ctx = ctx
-        self.selected = None
-        options = []
-        for i, track in enumerate(self.tracks):
-            title = track.get('title', 'Unknown')[:50]
-            duration = track.get('duration')
-            dur_str = f" [{self._format_duration(duration)}]" if duration else ""
-            options.append(discord.SelectOption(label=f"{i+1}. {title}{dur_str}", value=str(i)))
-        self.select = discord.ui.Select(placeholder="Select a song", options=options)
-        self.select.callback = self.select_callback
-        self.add_item(self.select)
+    async def play_current(self):
+        track = self.current
+        try:
+            info = await asyncio.to_thread(extract, track.url, noplaylist=True)
+            stream = pick_stream(info) if info else None
+            if not stream:
+                raise MusicError("no playable audio")
 
-    @staticmethod
-    def _format_duration(seconds: Optional[int]) -> str:
-        if not seconds:
-            return "Live"
-        minutes, secs = divmod(int(seconds), 60)
-        hours, minutes = divmod(minutes, 60)
-        if hours > 0:
-            return f"{hours}:{minutes:02d}:{secs:02d}"
-        return f"{minutes}:{secs:02d}"
+            if self.action:  # skipped or changed while we were looking it up
+                return self.finish()
 
-    async def select_callback(self, interaction: discord.Interaction):
-        if interaction.user != self.ctx.author:
-            await interaction.response.send_message("❌ Only the command user can select.", ephemeral=True)
+            audio_filter, speed = FILTERS[self.filter]
+            start, self.start_at = self.start_at, 0
+            before = RECONNECT
+            agent = (info.get("http_headers") or {}).get("User-Agent")
+            if agent:
+                before += f" -user_agent {shlex.quote(agent)}"
+            if start:
+                before += f" -ss {int(start)}"
+            options = "-vn" + (f" -af {shlex.quote(audio_filter)}" if audio_filter else "")
+
+            source = Source(discord.FFmpegPCMAudio(stream, executable=FFMPEG, before_options=before,
+                                                   options=options), self.volume, start, speed)
+            loop = asyncio.get_running_loop()
+            self.done.clear()
+
+            def after(error):
+                if error:
+                    print(f"[ MUSIC ] Playback error: {error}")
+                loop.call_soon_threadsafe(self.done.set)
+
+            self.voice.play(source, after=after)
+        except Exception as e:
+            print(f"[ MUSIC ] Could not play {track.url}: {type(e).__name__}: {e}")
+            await self.say(content=f"❌ Couldn't play **{clean_title(track.title)}**, skipping it.")
+            self.current, self.action = None, None
             return
-        self.selected = self.tracks[int(self.select.values[0])]
-        self.stop()
-        await interaction.response.defer()
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger)
-    async def cancel(self, interaction: discord.Interaction, button: Button):
-        if interaction.user != self.ctx.author:
-            await interaction.response.send_message("❌ Only the command user can cancel.", ephemeral=True)
+        if self.announced is not track:
+            self.announced = track
+            await self.announce()
+        began = loop.time()
+        await self.done.wait()
+
+        # A stream that dies at once would otherwise repeat forever on loop
+        if self.action is None and loop.time() - began < 2 and (track.duration or 99) > 5:
+            await self.say(content=f"❌ **{clean_title(track.title)}** stopped right away, skipping it.")
+            self.action = "drop"
+        self.finish()
+
+    async def destroy(self):
+        if self.cog.players.get(self.guild.id) is not self:
             return
-        self.selected = None
-        self.stop()
-        await interaction.response.send_message("✅ Search cancelled.", ephemeral=True, delete_after=5)
+        del self.cog.players[self.guild.id]
+        self.queue.clear()
+        if self.task is not asyncio.current_task():
+            self.task.cancel()
+        if self.message:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+        if self.voice:
+            await self.voice.disconnect(force=True)
 
 
-class MusicControls(View):
-    def __init__(self, ctx: commands.Context, player: 'MusicPlayer'):
+# ========== BUTTONS AND MENUS ==========
+class MusicControls(discord.ui.View):
+    def __init__(self, cog: "Music", player: Player):
         super().__init__(timeout=None)
-        self.ctx = ctx
-        self.player = player
+        self.cog, self.player = cog, player
 
-    async def interaction_check(self, interaction: discord.Interaction):
-        if self.player.current_requester and interaction.user.id != self.player.current_requester:
-            await interaction.response.send_message("❌ Only the song requester can control playback.", ephemeral=True, delete_after=3)
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.cog.players.get(interaction.guild_id) is not self.player:
+            problem = "That player has ended."
+        else:
+            problem = await self.cog.control_problem(interaction.user, self.player)
+        if problem:
+            await interaction.response.send_message(f"❌ {problem}", ephemeral=True)
             return False
         return True
 
-    @discord.ui.button(label="⏸️", style=discord.ButtonStyle.secondary)
-    async def pause_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client and self.player.voice_client.is_playing():
-            self.player.voice_client.pause()
-            await interaction.response.send_message("⏸️ Paused", ephemeral=True, delete_after=2)
+    async def tell(self, interaction, text: str):
+        await interaction.response.send_message(text, ephemeral=True, delete_after=4)
 
-    @discord.ui.button(label="▶️", style=discord.ButtonStyle.success)
-    async def resume_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client and self.player.voice_client.is_paused():
-            self.player.voice_client.resume()
-            await interaction.response.send_message("▶️ Resumed", ephemeral=True, delete_after=2)
+    @discord.ui.button(label="⏯️")
+    async def toggle_btn(self, interaction, button):
+        voice = self.player.voice
+        if voice and voice.is_paused():
+            voice.resume()
+            return await self.tell(interaction, "▶️ Resumed")
+        if voice and voice.is_playing():
+            voice.pause()
+            return await self.tell(interaction, "⏸️ Paused")
+        await self.tell(interaction, "Nothing playing")
 
-    @discord.ui.button(label="⏭️", style=discord.ButtonStyle.secondary)
-    async def skip_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client and self.player.voice_client.is_playing():
-            self.player.voice_client.stop()
-            await interaction.response.send_message("⏭️ Skipped", ephemeral=True, delete_after=2)
+    @discord.ui.button(label="⏮️")
+    async def back_btn(self, interaction, button):
+        await self.tell(interaction, "⏮️ Going back" if self.cog.go_back(self.player) else "Nothing before this")
+
+    @discord.ui.button(label="⏭️")
+    async def skip_btn(self, interaction, button):
+        self.player.interrupt("skip")
+        await self.tell(interaction, "⏭️ Skipped")
+
+    @discord.ui.button(label="🔁")
+    async def loop_btn(self, interaction, button):
+        order = ("off", "track", "queue")
+        self.player.loop_mode = order[(order.index(self.player.loop_mode) + 1) % 3]
+        await self.tell(interaction, f"🔁 Loop: {self.player.loop_mode}")
 
     @discord.ui.button(label="⏹️", style=discord.ButtonStyle.danger)
-    async def stop_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client:
-            self.player.queue.clear()
-            self.player.voice_client.stop()
-            await self.player.voice_client.disconnect()
-            self.player.ctx.bot.loop.create_task(self.player.cleanup())
-            await interaction.response.send_message("⏹️ Stopped and disconnected", ephemeral=True, delete_after=3)
-
-    @discord.ui.button(label="🔄", style=discord.ButtonStyle.secondary)
-    async def loop_btn(self, interaction: discord.Interaction, button: Button):
-        self.player.loop = not self.player.loop
-        status = "ON" if self.player.loop else "OFF"
-        await interaction.response.send_message(f"🔄 Loop {status}", ephemeral=True, delete_after=2)
-
-    @discord.ui.button(label="📋", style=discord.ButtonStyle.secondary)
-    async def queue_btn(self, interaction: discord.Interaction, button: Button):
-        if not self.player.queue:
-            await interaction.response.send_message("📋 Queue is empty.", ephemeral=True, delete_after=3)
-            return
-        queue_list = []
-        for i, (title, _, requester) in enumerate(self.player.queue[:10], 1):
-            queue_list.append(f"`{i}.` {title[:50]} - {requester}")
-        if len(self.player.queue) > 10:
-            queue_list.append(f"`...` + {len(self.player.queue) - 10} more")
-        embed = discord.Embed(title=f"📋 Queue | {len(self.player.queue)} songs", description="\n".join(queue_list), color=COLORS['info'])
-        await interaction.response.send_message(embed=embed, ephemeral=True, delete_after=20)
-
-    @discord.ui.button(label="🔊", style=discord.ButtonStyle.secondary)
-    async def volume_up_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client and self.player.voice_client.source:
-            current = self.player.voice_client.source.volume
-            new_vol = min(1.0, current + 0.1)
-            self.player.voice_client.source.volume = new_vol
-            await interaction.response.send_message(f"🔊 Volume: {int(new_vol * 100)}%", ephemeral=True, delete_after=2)
-
-    @discord.ui.button(label="🔉", style=discord.ButtonStyle.secondary)
-    async def volume_down_btn(self, interaction: discord.Interaction, button: Button):
-        if self.player.voice_client and self.player.voice_client.source:
-            current = self.player.voice_client.source.volume
-            new_vol = max(0.0, current - 0.1)
-            self.player.voice_client.source.volume = new_vol
-            await interaction.response.send_message(f"🔉 Volume: {int(new_vol * 100)}%", ephemeral=True, delete_after=2)
+    async def stop_btn(self, interaction, button):
+        await self.tell(interaction, "⏹️ Stopped")
+        await self.player.destroy()
 
 
-class MusicPlayer:
-    def __init__(self, ctx: commands.Context, voice_client: discord.VoiceClient):
-        self.ctx = ctx
-        self.voice_client = voice_client
-        self.queue: deque = deque()
-        self.current: Optional[Tuple[str, str, str]] = None
-        self.current_requester: Optional[int] = None
-        self.is_playing = False
-        self.loop = False
-        self.now_playing_message: Optional[discord.Message] = None
+class SearchMenu(discord.ui.View):
+    def __init__(self, author_id: int, tracks: List[Track]):
+        super().__init__(timeout=30)
+        self.author_id, self.tracks, self.choice = author_id, tracks, None
+        self.pick.options = [
+            discord.SelectOption(label=t.title[:90], description=fmt_time(t.duration), value=str(i))
+            for i, t in enumerate(tracks)]
 
-    async def cleanup(self):
-        music_cog = self.ctx.bot.get_cog('Music')
-        if music_cog and self.ctx.guild.id in music_cog.players:
-            del music_cog.players[self.ctx.guild.id]
+    async def interaction_check(self, interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message("❌ Run your own search.", ephemeral=True)
+        return False
 
-    async def play_next(self):
-        if self.loop and self.current:
-            title, url, requester = self.current
-            await self.play_song(url, title, requester)
-            return
-        if self.queue:
-            title, url, requester = self.queue.popleft()
-            self.current = (title, url, requester)
-            self.current_requester = requester
-            self.is_playing = True
-            await self.play_song(url, title, requester)
-        else:
-            self.current = None
-            self.current_requester = None
-            self.is_playing = False
-            await asyncio.sleep(60)
-            if not self.is_playing and not self.queue:
-                await self.cleanup()
-
-    async def play_song(self, url: str, title: str, requester: str):
-        def after_playing(error):
-            if error:
-                print(f"Playback error: {error}")
-            self.is_playing = False
-            asyncio.run_coroutine_threadsafe(self.play_next(), self.ctx.bot.loop)
-        try:
-            source = discord.FFmpegPCMAudio(url, before_options=FFMPEG_OPTIONS['before_options'], options=FFMPEG_OPTIONS['options'])
-            source.volume = 0.5
-            self.voice_client.play(source, after=after_playing)
-            embed = discord.Embed(title="▶️ Now Playing", description=f"**{title}**", color=COLORS['success'], timestamp=datetime.utcnow())
-            embed.set_footer(text=f"Requested by {requester}")
-            view = MusicControls(self.ctx, self)
-            if self.now_playing_message:
-                try:
-                    await self.now_playing_message.edit(embed=embed, view=view)
-                except:
-                    self.now_playing_message = await self.ctx.send(embed=embed, view=view)
-            else:
-                self.now_playing_message = await self.ctx.send(embed=embed, view=view)
-        except Exception as e:
-            print(f"Playback error: {e}")
-            await self.ctx.send(f"❌ Error playing: {str(e)[:100]}")
-            await self.play_next()
-
-    def add_to_queue(self, title: str, url: str, requester: str) -> int:
-        self.queue.append((title, url, requester))
-        return len(self.queue)
-
-    def clear_queue(self):
-        self.queue.clear()
-
-    def shuffle_queue(self):
-        queue_list = list(self.queue)
-        random.shuffle(queue_list)
-        self.queue = deque(queue_list)
-
-    def remove_from_queue(self, index: int) -> Optional[Tuple[str, str, str]]:
-        if 0 <= index < len(self.queue):
-            removed = list(self.queue)[index]
-            self.queue = deque(list(self.queue)[:index] + list(self.queue)[index+1:])
-            return removed
-        return None
+    @discord.ui.select(placeholder="Pick a song")
+    async def pick(self, interaction, select):
+        self.choice = self.tracks[int(select.values[0])]
+        await interaction.response.defer()
+        self.stop()
 
 
+# ========== COMMANDS ==========
 class Music(commands.Cog):
+    """Play music from YouTube and SoundCloud."""
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.players: Dict[int, MusicPlayer] = {}
-        self.smart_search = SmartSearch()
-        print(f"[ MUSIC ] ✅ Loaded with Smart Search")
-        print(f"[ MUSIC ] 📦 yt-dlp version: {youtube_dl.version.__version__}")
-        print(f"[ MUSIC ] 🍪 Cookies: {'✅' if COOKIES_AVAILABLE else '❌'}")
+        self.players: Dict[int, Player] = {}
+        self._alone: Dict[int, asyncio.Task] = {}
+        print(f"[ MUSIC ] yt-dlp {yt_dlp.version.__version__} | ffmpeg {FFMPEG}")
 
-    def _get_best_audio_url(self, info: Dict) -> Optional[str]:
-        """Extract direct audio URL. Prefer format 140 (m4a), then any audio."""
-        if 'url' in info:
-            return info['url']
-        if 'formats' in info:
-            # First look for format 140 (m4a audio)
-            for f in info['formats']:
-                if f.get('format_id') == '140' and f.get('acodec') != 'none':
-                    return f['url']
-            # Then any audio-only format
-            for f in info['formats']:
-                if f.get('acodec') != 'none' and f.get('vcodec') == 'none':
-                    return f['url']
-            # Last resort: any format with audio
-            for f in info['formats']:
-                if f.get('acodec') != 'none':
-                    return f['url']
-        return None
+    async def cog_unload(self):
+        for task in self._alone.values():
+            task.cancel()
+        for player in list(self.players.values()):
+            await player.destroy()
 
-    def _format_duration(self, seconds: Optional[int]) -> str:
-        if not seconds:
-            return "Live"
-        minutes, secs = divmod(int(seconds), 60)
-        hours, minutes = divmod(minutes, 60)
-        if hours > 0:
-            return f"{hours}:{minutes:02d}:{secs:02d}"
-        return f"{minutes}:{secs:02d}"
+    async def cog_check(self, ctx) -> bool:
+        if not ctx.guild:
+            raise commands.NoPrivateMessage()
+        return True
 
-    async def extract_direct_url(self, query: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
-        if re.match(r'^https?://(www\.)?(youtube\.com|youtu\.be)', query):
-            try:
-                with youtube_dl.YoutubeDL(YDL_YOUTUBE) as ydl:
-                    info = await asyncio.to_thread(ydl.extract_info, query, download=False)
-                    if info:
-                        title = info.get('title', 'Unknown')
-                        url = self._get_best_audio_url(info)
-                        duration = self._format_duration(info.get('duration'))
-                        if url:
-                            return title, url, 'youtube', duration
-            except Exception as e:
-                print(f"YouTube direct URL error: {e}")
-        elif 'soundcloud.com' in query and '/search' not in query and '?q=' not in query:
-            try:
-                with youtube_dl.YoutubeDL(YDL_SOUNDCLOUD) as ydl:
-                    info = await asyncio.to_thread(ydl.extract_info, query, download=False)
-                    if info:
-                        title = info.get('title', 'Unknown')
-                        url = self._get_best_audio_url(info)
-                        duration = self._format_duration(info.get('duration'))
-                        if url:
-                            return title, url, 'soundcloud', duration
-            except Exception as e:
-                print(f"SoundCloud direct URL error: {e}")
-        return None, None, None, None
+    async def cog_command_error(self, ctx, error):
+        error = getattr(error, "original", error)
+        if isinstance(error, MusicError):
+            await ctx.send(f"❌ {error}", ephemeral=True)
+            ctx.error_handled = True  # tells cogs/errors.py we already replied
 
-    async def search_youtube_smart(self, query: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
-        if self.smart_search.is_url(query):
-            return None, None, None, None
-        try:
-            with youtube_dl.YoutubeDL(YDL_YOUTUBE) as ydl:
-                result = await self.smart_search.smart_search(query, ydl)
-                if result and result.get('url'):
-                    info = await asyncio.to_thread(ydl.extract_info, result['url'], download=False)
-                    if info:
-                        title = info.get('title', result['title'])
-                        url = self._get_best_audio_url(info)
-                        duration = self._format_duration(info.get('duration'))
-                        if url:
-                            print(f"[ MUSIC ] Smart search found: {title} (score: {result.get('score', 0):.2f})")
-                            return title, url, 'youtube', duration
-        except Exception as e:
-            print(f"Smart search error: {e}")
-        return None, None, None, None
+    # ---------- settings ----------
+    async def setting(self, guild_id: int, name: str) -> Optional[str]:
+        row = await Database().fetchone(
+            "SELECT value FROM guild_settings WHERE guild_id = ? AND setting = ?", (guild_id, f"music_{name}"))
+        return row["value"] if row else None
 
-    async def search_youtube_fallback(self, query: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
-        strategies = [query, f"{query} song", f"{query} audio", f"{query} official"]
-        for strategy in strategies[:3]:
-            try:
-                with youtube_dl.YoutubeDL(YDL_FALLBACK) as ydl:
-                    search_query = f"ytsearch1:{strategy}"
-                    info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
-                    if info and info.get('entries'):
-                        for entry in info['entries']:
-                            if entry is None:
-                                continue
-                            if entry.get('id'):
-                                video_url = f"https://youtube.com/watch?v={entry['id']}"
-                                full_info = await asyncio.to_thread(ydl.extract_info, video_url, download=False)
-                                if full_info:
-                                    title = full_info.get('title', 'Unknown')
-                                    url = self._get_best_audio_url(full_info)
-                                    duration = self._format_duration(full_info.get('duration'))
-                                    if url:
-                                        return title, url, 'youtube', duration
-            except Exception as e:
-                print(f"Fallback strategy '{strategy}' failed: {e}")
-                continue
-        return None, None, None, None
+    async def save_setting(self, guild_id: int, name: str, value):
+        await Database().execute(
+            "INSERT OR REPLACE INTO guild_settings (guild_id, setting, value) VALUES (?, ?, ?)",
+            (guild_id, f"music_{name}", str(value)))
 
-    async def search_youtube_multiple(self, query: str) -> List[Dict]:
-        results = []
-        if self.smart_search.is_url(query):
-            return results
-        try:
-            with youtube_dl.YoutubeDL(YDL_YOUTUBE) as ydl:
-                search_query = f"ytsearch5:{query}"
-                info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
-                if info and info.get('entries'):
-                    for entry in info['entries']:
-                        if entry is None:
-                            continue
-                        if entry.get('id'):
-                            results.append({
-                                'title': entry.get('title', 'Unknown')[:60],
-                                'url': f"https://youtube.com/watch?v={entry['id']}",
-                                'duration': entry.get('duration'),
-                                'platform': 'youtube'
-                            })
-        except Exception as e:
-            print(f"Multiple search error: {e}")
-        return results
-
-    async def get_audio(self, query: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
-        title, url, platform, duration = await self.extract_direct_url(query)
-        if title and url:
-            print(f"[ MUSIC ] Direct URL: {title}")
-            return title, url, platform, duration
-        title, url, platform, duration = await self.search_youtube_smart(query)
-        if title and url:
-            return title, url, platform, duration
-        title, url, platform, duration = await self.search_youtube_fallback(query)
-        if title and url:
-            print(f"[ MUSIC ] Fallback found: {title}")
-            return title, url, platform, duration
-        return None, None, None, None
-
-    async def search_with_interaction(self, ctx: commands.Context, query: str) -> Optional[Dict]:
-        results = await self.search_youtube_multiple(query)
-        if not results:
+    # ---------- rules ----------
+    async def control_problem(self, member: discord.Member, player: Player) -> Optional[str]:
+        """Why this person may not control playback, or None if they may."""
+        voice = player.voice
+        if not voice or not member.voice or member.voice.channel != voice.channel:
+            return "Join my voice channel first."
+        dj = int(await self.setting(member.guild.id, "dj") or 0)
+        if not dj or not member.guild.get_role(dj):
             return None
-        view = SearchResultsView(results, query, ctx, timeout=30)
-        embed = discord.Embed(title="🔍 Search Results", description=f"Select a song for: **{query[:50]}**", color=COLORS['info'])
-        await ctx.send(embed=embed, view=view)
-        await view.wait()
-        return view.selected
+        if member.guild_permissions.manage_guild or member.get_role(dj):
+            return None
+        if player.current and player.current.requester_id == member.id:
+            return None
+        if sum(not m.bot for m in voice.channel.members) <= 1:
+            return None
+        return "You need the DJ role for that."
 
-    def get_player(self, guild_id: int) -> Optional[MusicPlayer]:
-        return self.players.get(guild_id)
-
-    @commands.hybrid_command(name="play", aliases=["p"])
-    async def play(self, ctx: commands.Context, *, query: str = None):
-        if not query:
-            embed = discord.Embed(title="🎵 Play Music",
-                description="```\n,,play <song name> - Smart search plays any song\n,,play <URL> - Play from YouTube/SoundCloud link\n\nExamples:\n,,play deftones sextape\n,,play https://youtu.be/f0pdwd0miqs\n\nCommands:\n,,stop - Stop music\n,,skip - Skip song\n,,queue - Show queue\n,,pause - Pause\n,,resume - Resume\n,,loop - Toggle loop\n,,volume - Set volume 0-100\n,,shuffle - Shuffle queue\n,,clr - Clear queue\n,,remove <pos> - Remove song by position\n```",
-                color=COLORS['info'])
-            return await ctx.send(embed=embed)
-        if not ctx.author.voice:
-            await ctx.send("❌ Join a voice channel first.", ephemeral=True, delete_after=5)
-            return
-        voice_client = ctx.voice_client
-        if not voice_client:
-            voice_client = await ctx.author.voice.channel.connect()
-        if ctx.author.voice.channel != voice_client.channel:
-            await ctx.send("❌ You're not in the bot's voice channel.", ephemeral=True, delete_after=5)
-            return
-        searching = await ctx.send("🔍 Smart searching...")
-        title, url, platform, duration = await self.get_audio(query)
-        if not title or not url:
-            selected = await self.search_with_interaction(ctx, query)
-            if selected:
-                title = selected['title']
-                url = selected['url']
-                platform = selected.get('platform', 'youtube')
-                duration = selected.get('duration')
-        if not title or not url:
-            embed = discord.Embed(title="❌ Could Not Find Song",
-                description=f"No results found for **{query}**\n\nTry:\n• Using a direct YouTube URL\n• Checking the spelling\n• Using different keywords",
-                color=COLORS['error'])
-            await searching.edit(content=None, embed=embed)
-            return
+    async def controlled(self, ctx) -> Player:
         player = self.players.get(ctx.guild.id)
         if not player:
-            player = MusicPlayer(ctx, voice_client)
-            self.players[ctx.guild.id] = player
-        position = player.add_to_queue(title, url, ctx.author.display_name)
-        platform_emoji = "🎵" if platform == 'soundcloud' else "▶️"
-        duration_str = f" [{duration}]" if duration else ""
-        if not voice_client.is_playing():
-            await player.play_next()
-            await searching.edit(content=f"{platform_emoji} Now playing: **{title}**{duration_str}")
+            raise MusicError("Nothing is playing.")
+        problem = await self.control_problem(ctx.author, player)
+        if problem:
+            raise MusicError(problem)
+        return player
+
+    async def playing(self, ctx) -> Player:
+        player = await self.controlled(ctx)
+        if not player.current:
+            raise MusicError("Nothing is playing.")
+        return player
+
+    async def connect(self, ctx) -> Player:
+        if not ctx.author.voice or not ctx.author.voice.channel:
+            raise MusicError("Join a voice channel first.")
+        channel = ctx.author.voice.channel
+        voice = ctx.guild.voice_client
+        player = self.players.get(ctx.guild.id)
+        if voice and voice.channel != channel:
+            if player or any(not m.bot for m in voice.channel.members):
+                raise MusicError("I'm busy in another voice channel.")
+            await voice.move_to(channel)
+        if not voice:
+            perms = channel.permissions_for(ctx.guild.me)
+            if not perms.connect or not perms.speak:
+                raise MusicError("I need permission to connect and speak in that channel.")
+            try:
+                await channel.connect(self_deaf=True)
+            except (discord.ClientException, asyncio.TimeoutError) as e:
+                raise MusicError(f"I couldn't join the channel ({type(e).__name__}).")
+        player = self.players.get(ctx.guild.id)  # someone else may have made it meanwhile
+        if not player:
+            volume = int(await self.setting(ctx.guild.id, "volume") or 50)
+            stay = await self.setting(ctx.guild.id, "247") == "1"
+            player = self.players.get(ctx.guild.id)
+            if not player:
+                player = self.players[ctx.guild.id] = Player(self, ctx.guild, ctx.channel, volume, stay)
+        player.channel = ctx.channel
+        return player
+
+    async def enqueue(self, ctx, tracks: List[Track], front: bool = False) -> str:
+        player = await self.connect(ctx)
+        idle = player.current is None and not player.queue
+        added = player.add(tracks, front)
+        if not added:
+            raise MusicError(f"The queue is full ({MAX_QUEUE} songs).")
+        if len(tracks) > 1:
+            return f"📋 Added **{added}** songs to the queue."
+        title = f"**{clean_title(tracks[0].title)}** [{fmt_time(tracks[0].duration)}]"
+        if idle:
+            return f"🎵 Starting {title}"
+        return f"📋 Added {title} at position {1 if front else len(player.queue)}"
+
+    async def request(self, ctx, query: str, front: bool = False):
+        if not ctx.author.voice:
+            raise MusicError("Join a voice channel first.")
+        if front and ctx.guild.id in self.players:
+            await self.controlled(ctx)  # jumping the queue is a control action
+        await ctx.defer()
+        async with ctx.typing():
+            tracks = await find_tracks(query, ctx.author)
+        if not tracks:
+            raise MusicError("I couldn't find that. Try a different name or a YouTube link.")
+        await ctx.send(await self.enqueue(ctx, tracks, front))
+
+    def go_back(self, player: Player) -> bool:
+        if not player.history:
+            return False
+        previous = player.history.pop()
+        if player.current:
+            player.queue.appendleft(player.current)
+            player.queue.appendleft(previous)
+            player.interrupt("drop")
         else:
-            await searching.edit(content=f"📋 Added to queue: **{title}**{duration_str} (Position: {position})")
+            player.add([previous], front=True)
+        return True
+
+    # ---------- playing ----------
+    @commands.hybrid_command(name="play", aliases=["p"])
+    async def play(self, ctx, *, query: str = None):
+        """Play a song, link or playlist"""
+        if not query:
+            p = ctx.clean_prefix
+            embed = discord.Embed(title="🎵 Music", color=COLORS["info"], description="\n".join(
+                f"`{p}{usage}` {text}" for usage, text in (
+                    ("play <name or link>", "play a song or playlist"), ("search <name>", "choose from results"),
+                    ("playnext <name>", "put a song at the front"), ("pause / resume / skip", ""),
+                    ("previous / replay", ""), ("seek 1:30 / forward 10 / rewind 10", ""),
+                    ("queue / np", "see what's on"), ("loop off|track|queue", ""),
+                    ("skipto 4 / move 5 1 / remove 2", ""), ("shuffle / clr", ""),
+                    ("volume 0-100", ""), ("filter bassboost|nightcore|slowed|8d|off", ""),
+                    ("join / leave", ""), ("dj @role / 247", "server settings"))))
+            return await ctx.send(embed=embed)
+        await self.request(ctx, query)
 
     @commands.hybrid_command(name="playyt", aliases=["pyt"])
-    async def play_youtube(self, ctx: commands.Context, *, query: str = None):
-        await self.play(ctx, query=query)
+    async def play_youtube(self, ctx, *, query: str):
+        """Play from YouTube"""
+        await self.request(ctx, query)
 
     @commands.hybrid_command(name="playsc", aliases=["psc"])
-    async def play_soundcloud(self, ctx: commands.Context, *, query: str = None):
-        if not query:
-            return await ctx.send("Usage: `,,playsc <direct SoundCloud track URL>`\nExample: `,,playsc https://soundcloud.com/artist/track-name`", ephemeral=True)
-        if 'soundcloud.com/search' in query.lower() or '?q=' in query.lower() or not query.startswith('https://'):
-            return await ctx.send("❌ SoundCloud search is broken. Use a direct track URL or try: `,,play " + query + "`", ephemeral=True)
+    async def play_soundcloud(self, ctx, *, query: str):
+        """Play from SoundCloud (name or link)"""
+        if link_host(query):
+            return await self.request(ctx, query)
         if not ctx.author.voice:
-            await ctx.send("❌ Join a voice channel first.", ephemeral=True, delete_after=5)
-            return
-        voice_client = ctx.voice_client
-        if not voice_client:
-            voice_client = await ctx.author.voice.channel.connect()
-        searching = await ctx.send("🎵 Processing SoundCloud URL...")
-        title, url, platform, duration = await self.extract_direct_url(query)
-        if not title or not url:
-            await searching.edit(content=f"❌ Could not play SoundCloud track.\n\nTry using YouTube: `,,play {query}`")
-            return
-        player = self.players.get(ctx.guild.id)
-        if not player:
-            player = MusicPlayer(ctx, voice_client)
-            self.players[ctx.guild.id] = player
-        position = player.add_to_queue(title, url, ctx.author.display_name)
-        duration_str = f" [{duration}]" if duration else ""
-        if not voice_client.is_playing():
-            await player.play_next()
-            await searching.edit(content=f"🎵 Now playing: **{title}**{duration_str}")
-        else:
-            await searching.edit(content=f"📋 Added to queue: **{title}**{duration_str} (Position: {position})")
+            raise MusicError("Join a voice channel first.")
+        await ctx.defer()
+        results = await search(query, ctx.author, "scsearch")
+        if not results:
+            raise MusicError("Nothing found on SoundCloud.")
+        await ctx.send(await self.enqueue(ctx, [max(results, key=lambda t: relevance(t.title, query))]))
+
+    @commands.command(name="playnext", aliases=["pn"])
+    async def play_next_cmd(self, ctx, *, query: str):
+        """Put a song at the front of the queue"""
+        await self.request(ctx, query, front=True)
+
+    @commands.command(name="search")
+    async def search_cmd(self, ctx, *, query: str):
+        """Search and choose from 5 results"""
+        if not ctx.author.voice:
+            raise MusicError("Join a voice channel first.")
+        async with ctx.typing():
+            results = await search(query, ctx.author)
+        if not results:
+            raise MusicError("Nothing found.")
+        menu = SearchMenu(ctx.author.id, results)
+        message = await ctx.send("🔍 Pick a song:", view=menu)
+        await menu.wait()
+        text = await self.enqueue(ctx, [menu.choice]) if menu.choice else "Search closed."
+        await message.edit(content=text, view=None)
+
+    @commands.command(name="join")
+    async def join(self, ctx):
+        """Join your voice channel"""
+        await self.connect(ctx)
+        await ctx.send(f"👋 Joined {ctx.author.voice.channel.mention}")
+
+    @commands.command(name="leave", aliases=["dc"])
+    async def leave(self, ctx):
+        """Stop and leave the voice channel"""
+        await self.stop(ctx)
 
     @commands.hybrid_command(name="stop")
-    async def stop(self, ctx: commands.Context):
-        if ctx.voice_client:
-            if ctx.guild.id in self.players:
-                self.players[ctx.guild.id].clear_queue()
-                del self.players[ctx.guild.id]
-            await ctx.voice_client.disconnect()
-            await ctx.send("⏹️ Stopped and disconnected")
+    async def stop(self, ctx):
+        """Stop the music and leave"""
+        if ctx.guild.id in self.players:
+            await (await self.controlled(ctx)).destroy()
+        elif ctx.voice_client:
+            if not ctx.author.voice or ctx.author.voice.channel != ctx.voice_client.channel:
+                raise MusicError("Join my voice channel first.")
+            await ctx.voice_client.disconnect(force=True)
+        else:
+            raise MusicError("I'm not in a voice channel.")
+        await ctx.send("⏹️ Stopped and left")
 
+    # ---------- controls ----------
     @commands.hybrid_command(name="pause")
-    async def pause(self, ctx: commands.Context):
-        if ctx.voice_client and ctx.voice_client.is_playing():
-            ctx.voice_client.pause()
-            await ctx.send("⏸️ Paused")
+    async def pause(self, ctx):
+        """Pause the music"""
+        player = await self.playing(ctx)
+        if not player.voice.is_playing():
+            raise MusicError("Already paused.")
+        player.voice.pause()
+        await ctx.send("⏸️ Paused")
 
     @commands.hybrid_command(name="resume")
-    async def resume(self, ctx: commands.Context):
-        if ctx.voice_client and ctx.voice_client.is_paused():
-            ctx.voice_client.resume()
-            await ctx.send("▶️ Resumed")
+    async def resume(self, ctx):
+        """Resume the music"""
+        player = await self.playing(ctx)
+        if not player.voice.is_paused():
+            raise MusicError("Not paused.")
+        player.voice.resume()
+        await ctx.send("▶️ Resumed")
 
     @commands.hybrid_command(name="skip")
-    async def skip(self, ctx: commands.Context):
-        if ctx.voice_client and ctx.voice_client.is_playing():
-            ctx.voice_client.stop()
-            await ctx.send("⏭️ Skipped")
+    async def skip(self, ctx):
+        """Skip this song"""
+        (await self.playing(ctx)).interrupt("skip")
+        await ctx.send("⏭️ Skipped")
 
+    @commands.command(name="skipto")
+    async def skip_to(self, ctx, position: int):
+        """Jump to a song in the queue"""
+        player = await self.playing(ctx)
+        if not 1 <= position <= len(player.queue):
+            raise MusicError(f"The queue has {len(player.queue)} songs.")
+        for _ in range(position - 1):
+            skipped = player.queue.popleft()
+            if player.loop_mode == "queue":
+                player.queue.append(skipped)
+        player.interrupt("skip")
+        await ctx.send(f"⏭️ Skipped to song {position}")
+
+    @commands.command(name="previous", aliases=["prev"])
+    async def previous(self, ctx):
+        """Play the song before this one"""
+        player = await self.controlled(ctx)
+        if not self.go_back(player):
+            raise MusicError("Nothing before this.")
+        await ctx.send("⏮️ Going back")
+
+    async def jump(self, ctx, player: Player, seconds: float):
+        duration = player.current.duration
+        if duration is None:
+            raise MusicError("You can't seek in a live stream.")
+        seconds = max(0, min(int(seconds), duration - 1))
+        player.interrupt("restart", seconds)
+        await ctx.send(f"⏩ Now at {fmt_time(seconds)}")
+
+    @commands.command(name="seek")
+    async def seek(self, ctx, time: str):
+        """Jump to a time, like 1:30"""
+        await self.jump(ctx, await self.playing(ctx), parse_time(time))
+
+    @commands.command(name="forward", aliases=["ff"])
+    async def forward(self, ctx, seconds: int = 10):
+        """Skip ahead some seconds"""
+        player = await self.playing(ctx)
+        await self.jump(ctx, player, player.position + seconds)
+
+    @commands.command(name="rewind", aliases=["rw"])
+    async def rewind(self, ctx, seconds: int = 10):
+        """Go back some seconds"""
+        player = await self.playing(ctx)
+        await self.jump(ctx, player, player.position - seconds)
+
+    @commands.command(name="replay")
+    async def replay(self, ctx):
+        """Start this song again"""
+        (await self.playing(ctx)).interrupt("restart")
+        await ctx.send("🔂 Starting again")
+
+    @commands.command(name="filter", aliases=["fx"])
+    async def audio_filter(self, ctx, name: str = None):
+        """Sound effects: bassboost, nightcore, slowed, 8d, off"""
+        name = (name or "").lower()
+        if name not in FILTERS:
+            raise MusicError(f"Choose one of: {', '.join(FILTERS)}")
+        player = await self.controlled(ctx)
+        position = player.position
+        player.filter = name
+        if player.current and player.voice.source:
+            player.interrupt("restart", int(position) if player.current.duration else 0)
+        await ctx.send(f"🎛️ Filter: {name}")
+
+    @commands.hybrid_command(name="loop")
+    async def loop(self, ctx, mode: str = None):
+        """Loop off, track or queue"""
+        player = await self.controlled(ctx)
+        mode = (mode or ("off" if player.loop_mode != "off" else "track")).lower()
+        if mode not in ("off", "track", "queue"):
+            raise MusicError("Choose off, track or queue.")
+        player.loop_mode = mode
+        await ctx.send(f"🔁 Loop: {mode}")
+
+    @commands.hybrid_command(name="volume", aliases=["vol"])
+    async def volume(self, ctx, level: int = None):
+        """Show or set the volume (0-100)"""
+        player = self.players.get(ctx.guild.id)
+        if level is None:
+            current = player.volume * 100 if player else int(await self.setting(ctx.guild.id, "volume") or 50)
+            return await ctx.send(f"🔊 Volume: {round(current)}%")
+        if not 0 <= level <= 100:
+            raise MusicError("Volume must be 0 to 100.")
+        player = await self.controlled(ctx)
+        player.volume = level / 100
+        if player.voice.source:
+            player.voice.source.volume = player.volume
+        await self.save_setting(ctx.guild.id, "volume", level)
+        await ctx.send(f"🔊 Volume set to {level}%")
+
+    # ---------- queue ----------
     @commands.hybrid_command(name="queue", aliases=["q"])
-    async def queue(self, ctx: commands.Context):
-        player = self.get_player(ctx.guild.id)
-        if not player or not player.queue:
-            await ctx.send("📋 Queue is empty", ephemeral=True)
-            return
-        queue_list = []
-        for i, (title, _, requester) in enumerate(player.queue[:10], 1):
-            queue_list.append(f"`{i}.` {title[:50]} - {requester}")
-        if len(player.queue) > 10:
-            queue_list.append(f"`...` + {len(player.queue) - 10} more songs")
-        embed = discord.Embed(title=f"📋 Music Queue | {len(player.queue)} songs", description="\n".join(queue_list), color=COLORS['info'])
+    async def queue(self, ctx, page: int = 1):
+        """Show the queue"""
+        player = self.players.get(ctx.guild.id)
+        if not player or not (player.current or player.queue):
+            raise MusicError("The queue is empty.")
+        pages = max(1, (len(player.queue) + 9) // 10)
+        page = max(1, min(page, pages))
+        start = (page - 1) * 10
+        lines = [f"`{i}.` {clean_title(t.title)} [{fmt_time(t.duration)}] - {t.requester}"
+                 for i, t in enumerate(list(player.queue)[start:start + 10], start + 1)]
+        embed = discord.Embed(title=f"📋 Queue | {len(player.queue)} waiting", color=COLORS["info"],
+                              description="\n".join(lines) or "Nothing waiting.")
         if player.current:
-            current_title, _, current_req = player.current
-            embed.add_field(name="▶️ Currently Playing", value=f"**{current_title[:60]}**\nRequested by: {current_req}", inline=False)
+            embed.add_field(name="▶️ Playing", value=clean_title(player.current.title), inline=False)
+        total = sum(t.duration or 0 for t in player.queue)
+        embed.set_footer(text=f"Page {page}/{pages} · {fmt_time(total)} queued · loop {player.loop_mode}")
         await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="np")
-    async def now_playing(self, ctx: commands.Context):
-        player = self.get_player(ctx.guild.id)
+    async def now_playing(self, ctx):
+        """Show the current song and progress"""
+        player = self.players.get(ctx.guild.id)
         if not player or not player.current:
-            await ctx.send("🎵 Nothing playing", ephemeral=True)
-            return
-        title, _, requester = player.current
-        embed = discord.Embed(title="▶️ Now Playing", description=f"**{title}**\nRequested by: {requester}", color=COLORS['success'], timestamp=datetime.utcnow())
+            raise MusicError("Nothing is playing.")
+        track, position = player.current, player.position
+        if track.duration:
+            filled = min(19, int(position / track.duration * 20))
+            bar = "▬" * filled + "🔘" + "▬" * (19 - filled)
+            progress = f"{bar}\n{fmt_time(position)} / {fmt_time(track.duration)}"
+        else:
+            progress = f"Live · {fmt_time(position)}"
+        embed = discord.Embed(title="▶️ Now Playing", color=COLORS["success"],
+                              description=f"**{clean_title(track.title)}**\n{progress}")
+        embed.set_footer(text=f"Requested by {track.requester} · volume {round(player.volume * 100)}% "
+                              f"· loop {player.loop_mode} · filter {player.filter}")
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="loop")
-    async def loop(self, ctx: commands.Context):
-        player = self.get_player(ctx.guild.id)
-        if not player or not player.current:
-            await ctx.send("🎵 Nothing playing", ephemeral=True)
-            return
-        player.loop = not player.loop
-        status = "ON" if player.loop else "OFF"
-        await ctx.send(f"🔄 Loop {status}")
-
-    @commands.hybrid_command(name="volume", aliases=["vol"])
-    async def volume(self, ctx: commands.Context, level: int = None):
-        if not ctx.voice_client or not ctx.voice_client.source:
-            await ctx.send("🎵 Nothing playing", ephemeral=True)
-            return
-        if level is None:
-            current = int(ctx.voice_client.source.volume * 100)
-            await ctx.send(f"🔊 Volume: {current}%", ephemeral=True)
-            return
-        if level < 0 or level > 100:
-            await ctx.send("❌ Volume must be between 0 and 100", ephemeral=True)
-            return
-        ctx.voice_client.source.volume = level / 100
-        await ctx.send(f"🔊 Volume set to {level}%")
-
     @commands.hybrid_command(name="shuffle")
-    async def shuffle(self, ctx: commands.Context):
-        player = self.get_player(ctx.guild.id)
-        if not player or len(player.queue) < 2:
-            await ctx.send("❌ Need at least 2 songs in queue to shuffle", ephemeral=True)
-            return
-        player.shuffle_queue()
+    async def shuffle(self, ctx):
+        """Shuffle the queue"""
+        player = await self.controlled(ctx)
+        if len(player.queue) < 2:
+            raise MusicError("Need at least 2 songs waiting.")
+        random.shuffle(player.queue)
         await ctx.send("🔀 Queue shuffled")
 
     @commands.hybrid_command(name="clr")
-    async def clear_queue(self, ctx: commands.Context):
-        player = self.get_player(ctx.guild.id)
-        if not player or not player.queue:
-            await ctx.send("📋 Queue is already empty", ephemeral=True)
-            return
+    async def clear_queue(self, ctx):
+        """Clear the queue"""
+        player = await self.controlled(ctx)
         count = len(player.queue)
-        player.clear_queue()
-        await ctx.send(f"🗑️ Cleared {count} songs from queue")
+        player.queue.clear()
+        await ctx.send(f"🗑️ Cleared {count} songs")
 
     @commands.hybrid_command(name="remove", aliases=["rm"])
-    async def remove(self, ctx: commands.Context, position: int):
-        player = self.get_player(ctx.guild.id)
-        if not player or not player.queue:
-            await ctx.send("📋 Queue is empty", ephemeral=True)
+    async def remove(self, ctx, position: int):
+        """Remove a song from the queue"""
+        player = await self.controlled(ctx)
+        if not 1 <= position <= len(player.queue):
+            raise MusicError(f"The queue has {len(player.queue)} songs.")
+        track = player.queue[position - 1]
+        del player.queue[position - 1]
+        await ctx.send(f"🗑️ Removed **{clean_title(track.title)}**")
+
+    @commands.command(name="move")
+    async def move(self, ctx, start: int, end: int):
+        """Move a song: move 5 1"""
+        player = await self.controlled(ctx)
+        size = len(player.queue)
+        if not (1 <= start <= size and 1 <= end <= size):
+            raise MusicError(f"The queue has {size} songs.")
+        track = player.queue[start - 1]
+        del player.queue[start - 1]
+        player.queue.insert(end - 1, track)
+        await ctx.send(f"↕️ Moved **{clean_title(track.title)}** to {end}")
+
+    # ---------- server settings ----------
+    @commands.command(name="dj")
+    @commands.has_permissions(manage_guild=True)
+    async def dj(self, ctx, *, role: discord.Role = None):
+        """Limit music controls to a role (no role = everyone)"""
+        await self.save_setting(ctx.guild.id, "dj", role.id if role else 0)
+        await ctx.send(f"🎧 DJ role: {role.mention}" if role else "🎧 Everyone in the channel can control music.")
+
+    @commands.command(name="247", aliases=["stay"])
+    @commands.has_permissions(manage_guild=True)
+    async def stay_connected(self, ctx):
+        """Toggle staying in voice when idle"""
+        stay = await self.setting(ctx.guild.id, "247") != "1"
+        await self.save_setting(ctx.guild.id, "247", int(stay))
+        player = self.players.get(ctx.guild.id)
+        if player:
+            player.stay = stay
+            player.wake.set()
+        await ctx.send(f"🕒 Stay in voice: {'ON' if stay else 'OFF'}")
+
+    # ---------- leaving ----------
+    async def leave_if_alone(self, guild: discord.Guild):
+        await asyncio.sleep(ALONE_TIMEOUT)
+        player = self.players.get(guild.id)
+        if player and not player.stay and player.voice and not any(not m.bot for m in player.voice.channel.members):
+            await player.say(content="👋 Everyone left, so I did too.")
+            await player.destroy()
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(self, member, before, after):
+        guild = member.guild
+        player = self.players.get(guild.id)
+        if not player:
             return
-        if position < 1 or position > len(player.queue):
-            await ctx.send(f"❌ Invalid position. Queue has {len(player.queue)} songs.", ephemeral=True)
+        if member.id == self.bot.user.id and after.channel is None:
+            await asyncio.sleep(5)  # could be a brief reconnect
+            if self.players.get(guild.id) is player and not guild.me.voice:
+                await player.destroy()
             return
-        removed = player.remove_from_queue(position - 1)
-        if removed:
-            title = removed[0][:50]
-            await ctx.send(f"🗑️ Removed: **{title}**")
+        if not player.voice:
+            return
+        task = self._alone.pop(guild.id, None)
+        if task:
+            task.cancel()
+        if not any(not m.bot for m in player.voice.channel.members):
+            self._alone[guild.id] = asyncio.create_task(self.leave_if_alone(guild))
 
 
 async def setup(bot: commands.Bot):
