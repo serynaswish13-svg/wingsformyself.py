@@ -130,7 +130,7 @@ PERMISSION_CATEGORIES = {
 
 # Permissions that some command actually checks. Add a name here when you wire it up.
 ACTIVE_PERMISSIONS = frozenset({
-    "strip_roles", "cmute", "cunmute", "cmuteinfo", "cmutelist", "jail", "unjail", "rmute", "unrmute", "imute", "unimute", "ban", "softban", "kick", "timeout", "unmute", "warn", "warnings", "clearwarns", "lock", "unlock", "slowmode", "purge_access", "bypass_jail", "immune_warn", "immune_ban", "immune_mute", "immune_kick", "override_hierarchy", "manage_autoresponders", "bypass_antinuke",
+    "strip_roles", "cmute", "cunmute", "cmuteinfo", "cmutelist", "jail", "unjail", "rmute", "unrmute", "imute", "unimute", "ban", "softban", "kick", "timeout", "unmute", "warn", "warnings", "clearwarns", "lock", "unlock", "slowmode", "purge_access", "bypass_jail", "immune_warn", "immune_ban", "immune_mute", "immune_kick", "manage_autoresponders", "bypass_antinuke",
 })
 
 

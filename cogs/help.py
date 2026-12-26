@@ -10,7 +10,7 @@ from config import Colors
 CATEGORIES = {
     "Moderation": "🛡️ Moderation", "AutoMod": "🤖 Automod", "Security": "🚨 Anti-nuke",
     "Roles": "🎭 Roles", "Activity": "⚡ Activity roles", "Reactions": "😊 Reactions",
-    "Events": "👋 Welcome", "Welcome": "👋 Welcome", "Booster": "💎 Boosters",
+    "Events": "👋 Welcome", "Booster": "💎 Boosters",
     "Voice": "🔊 Voice channels", "Music": "🎵 Music", "Leveling": "📈 Levels",
     "Utility": "🔧 Utility", "HelpCog": "🔧 Utility", "Giveaway": "🎉 Automation",
     "Auto": "🎉 Automation", "ScheduledMessages": "🎉 Automation", "AutoResponders": "🎉 Automation",
