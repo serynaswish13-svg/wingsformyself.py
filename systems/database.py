@@ -310,6 +310,7 @@ CREATE TABLE IF NOT EXISTS economy (
     bank INTEGER DEFAULT 0,
     last_daily TIMESTAMP,
     last_work TIMESTAMP,
+    streak INTEGER DEFAULT 0,
     last_rob TIMESTAMP,
     PRIMARY KEY (user_id, guild_id)
 );
