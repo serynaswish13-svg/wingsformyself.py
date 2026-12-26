@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS sticky_messages (
     enabled INTEGER DEFAULT 1,
     last_message_id INTEGER,
     is_embed INTEGER DEFAULT 0,
+    expires_at REAL,
     embed_json TEXT
 );
 
@@ -422,6 +423,7 @@ CREATE TABLE IF NOT EXISTS reaction_tracking (
     author_id INTEGER NOT NULL,
     reaction_count INTEGER DEFAULT 0,
     last_updated TIMESTAMP,
+    announced INTEGER DEFAULT 0,
     PRIMARY KEY (message_id)
 );
 
@@ -429,6 +431,7 @@ CREATE TABLE IF NOT EXISTS reaction_roles (
     message_id INTEGER NOT NULL,
     channel_id INTEGER NOT NULL,
     guild_id INTEGER NOT NULL,
+    pick_one INTEGER DEFAULT 0,
     PRIMARY KEY (message_id)
 );
 
@@ -437,6 +440,13 @@ CREATE TABLE IF NOT EXISTS reaction_role_emojis (
     emoji TEXT NOT NULL,
     role_id INTEGER NOT NULL,
     PRIMARY KEY (message_id, emoji)
+);
+
+CREATE TABLE IF NOT EXISTS reaction_voters (
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    PRIMARY KEY (message_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS scrobbles (
