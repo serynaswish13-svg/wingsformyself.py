@@ -183,7 +183,9 @@ CREATE TABLE IF NOT EXISTS forms (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     button_label TEXT DEFAULT 'Apply',
     button_emoji TEXT DEFAULT '📝',
-    button_color TEXT DEFAULT 'green'
+    button_color TEXT DEFAULT 'green',
+    reward_role_id INTEGER,
+    cooldown INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS form_questions (
@@ -204,7 +206,8 @@ CREATE TABLE IF NOT EXISTS form_responses (
     status TEXT DEFAULT 'pending',
     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     reviewed_by INTEGER,
-    review_note TEXT
+    review_note TEXT,
+    reviewed_at DATETIME
 );
 
 CREATE TABLE IF NOT EXISTS afk_users (
