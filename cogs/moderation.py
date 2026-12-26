@@ -476,7 +476,7 @@ class Moderation(commands.Cog):
     @allowed("jail", "manage_roles")
     async def jail(self, ctx, user: discord.Member, duration: Optional[Duration] = None, *, reason: str = "No reason"):
         """Restrict someone to the jail channel."""
-        if not await self.check_target(ctx, user, "jail"):
+        if not await self.check_target(ctx, user, "jail", "bypass_jail"):
             return
         config = await self.config(ctx.guild.id)
         role = ctx.guild.get_role(config.get("jail_role_id") or 0)

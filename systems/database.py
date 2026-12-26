@@ -369,6 +369,16 @@ CREATE TABLE IF NOT EXISTS security_logs (
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS profiles (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    bio TEXT,
+    color INTEGER,
+    reps INTEGER NOT NULL DEFAULT 0,
+    last_rep REAL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS guild_settings (
     guild_id INTEGER NOT NULL,
     setting TEXT NOT NULL,

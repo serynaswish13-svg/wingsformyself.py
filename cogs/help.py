@@ -15,7 +15,7 @@ CATEGORIES = {
     "Utility": "🔧 Utility", "HelpCog": "🔧 Utility", "Giveaway": "🎉 Automation",
     "Auto": "🎉 Automation", "ScheduledMessages": "🎉 Automation", "AutoResponders": "🎉 Automation",
     "StickyMessages": "📌 Sticky", "Forms": "📝 Forms", "WebhookManager": "🔗 Webhooks",
-    "Vanity": "✨ Vanity", "Settings": "⚙️ Settings", "Logs": "⚙️ Settings",
+    "Vanity": "✨ Vanity", "Profile": "🔧 Utility", "Settings": "⚙️ Settings", "Logs": "⚙️ Settings",
     "FakePermissions": "⚙️ Settings", "Backup": "⚙️ Settings", "ErrorHandler": "⚙️ Settings",
 }
 PAGE_LIMIT = 3500

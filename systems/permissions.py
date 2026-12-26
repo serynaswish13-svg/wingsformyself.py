@@ -13,6 +13,9 @@ AVAILABLE_FAKE_PERMISSIONS = [
     "immune_kick",
     "override_hierarchy",
     
+    # ===== MODERATION COMMANDS =====
+    "strip_roles", "cmute", "cunmute", "cmuteinfo", "cmutelist", "jail", "unjail", "rmute", "unrmute", "imute", "unimute", "ban", "softban", "kick", "timeout", "unmute", "warn", "warnings", "clearwarns", "lock", "unlock", "slowmode",
+
     # ===== MODERATION TOOLS =====
     "view_modlogs",
     "purge_access",
@@ -56,6 +59,28 @@ AVAILABLE_FAKE_PERMISSIONS = [
 
 # ========== PERMISSION DESCRIPTIONS ==========
 PERMISSION_DESCRIPTIONS = {
+    "strip_roles": "Strip and restore roles",
+    "cmute": "Mute in a channel",
+    "cunmute": "Unmute in a channel",
+    "cmuteinfo": "View a channel mute",
+    "cmutelist": "List channel mutes",
+    "jail": "Jail members",
+    "unjail": "Unjail members",
+    "rmute": "Reaction-mute",
+    "unrmute": "Remove reaction mute",
+    "imute": "Image-mute",
+    "unimute": "Remove image mute",
+    "ban": "Ban and unban",
+    "softban": "Softban",
+    "kick": "Kick",
+    "timeout": "Time members out",
+    "unmute": "Remove timeouts",
+    "warn": "Warn",
+    "warnings": "View warnings",
+    "clearwarns": "Clear warnings",
+    "lock": "Lock channels",
+    "unlock": "Unlock channels",
+    "slowmode": "Set slowmode",
     "bypass_jail": "Cannot be jailed",
     "immune_warn": "Cannot be warned",
     "immune_ban": "Cannot be banned",
@@ -90,6 +115,7 @@ PERMISSION_DESCRIPTIONS = {
 
 # ========== PERMISSION CATEGORIES ==========
 PERMISSION_CATEGORIES = {
+    "🔨 Mod commands": ["strip_roles", "cmute", "cunmute", "cmuteinfo", "cmutelist", "jail", "unjail", "rmute", "unrmute", "imute", "unimute", "ban", "softban", "kick", "timeout", "unmute", "warn", "warnings", "clearwarns", "lock", "unlock", "slowmode"],
     "🛡️ Moderation": ["bypass_jail", "immune_warn", "immune_ban", "immune_mute", "immune_kick", "override_hierarchy"],
     "🔧 Tools": ["view_modlogs", "purge_access"],
     "📋 Management": ["manage_forms", "manage_autoresponders", "manage_stickies", "admin_webhooks"],
@@ -100,6 +126,12 @@ PERMISSION_CATEGORIES = {
     "✨ Vanity": ["manage_vanity"],
     "🛡️ Anti-Nuke": ["bypass_antinuke"],
 }
+
+
+# Permissions that some command actually checks. Add a name here when you wire it up.
+ACTIVE_PERMISSIONS = frozenset({
+    "strip_roles", "cmute", "cunmute", "cmuteinfo", "cmutelist", "jail", "unjail", "rmute", "unrmute", "imute", "unimute", "ban", "softban", "kick", "timeout", "unmute", "warn", "warnings", "clearwarns", "lock", "unlock", "slowmode", "purge_access", "bypass_jail", "immune_warn", "immune_ban", "immune_mute", "immune_kick", "override_hierarchy", "manage_autoresponders", "bypass_antinuke",
+})
 
 
 class PermissionSystem:
@@ -150,9 +182,8 @@ class PermissionSystem:
             if key.startswith(f"perms:{guild_id}"):
                 if target_id is None or (target_type and key.endswith(f"{target_type}:{target_id}")):
                     keys_to_remove.append(key)
-            elif key.startswith(f"user_perms:{guild_id}"):
-                if target_id is None:
-                    keys_to_remove.append(key)
+            elif key.startswith(f"user_perms:{guild_id}:"):
+                keys_to_remove.append(key)
         
         for key in keys_to_remove:
             del PermissionSystem._cache[key]
