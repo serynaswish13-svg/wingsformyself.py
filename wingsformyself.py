@@ -25,7 +25,7 @@ COGS = (
     "errors", "events", "logs", "help", "moderation", "utility", "fakepermissions",
     "stickymessages", "autoresponders", "webhooks", "voice", "forms",
     "settings", "leveling", "roles", "activity", "reactions", "vanity",
-    "music", "welcome", "booster", "auto", "amd", "giveaway", "backup", "profile",
+    "music", "booster", "auto", "amd", "giveaway", "backup", "profile",
 )
 
 
